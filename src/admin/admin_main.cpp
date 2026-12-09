@@ -19,6 +19,7 @@ using nlohmann::json;
 using srd::DriveConfig;
 
 static wxString U(const std::string& s) { return wxString::FromUTF8(s.c_str()); }
+#define U8(x) wxString::FromUTF8(x)
 static std::string S(const wxString& s) { return std::string(s.utf8_str()); }
 
 static bool startService(wxString& err) {
@@ -38,7 +39,7 @@ static bool call(const json& req, json& resp, wxWindow* parent, bool allowStart 
     std::string err;
     if (srd::ipcCall(req, resp, err)) return true;
     if (allowStart && err.find("no está en marcha") != std::string::npos) {
-        int a = wxMessageBox("El servicio Servicios Radio Drive no está en marcha. ¿Quieres iniciarlo ahora?", "Servicios Radio Drive", wxYES_NO | wxICON_QUESTION, parent);
+        int a = wxMessageBox(U8("El servicio Servicios Radio Drive no está en marcha. ¿Quieres iniciarlo ahora?"), "Servicios Radio Drive", wxYES_NO | wxICON_QUESTION, parent);
         if (a == wxYES) {
             wxString serr;
             if (startService(serr)) {
@@ -54,7 +55,7 @@ static bool call(const json& req, json& resp, wxWindow* parent, bool allowStart 
 class DriveDialog : public wxDialog {
 public:
     DriveDialog(wxWindow* parent, const json& types, const wxString& freeLetters, const DriveConfig* d)
-        : wxDialog(parent, wxID_ANY, d ? "Editar unidad" : "Añadir unidad", wxDefaultPosition, wxDefaultSize, wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER) {
+        : wxDialog(parent, wxID_ANY, d ? U8("Editar unidad") : U8("Añadir unidad"), wxDefaultPosition, wxDefaultSize, wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER) {
         edit_ = d != nullptr;
         if (d) cfg_ = *d;
         auto* top = new wxBoxSizer(wxVERTICAL);
@@ -71,17 +72,18 @@ public:
             auto* c = make();
             grid->Add(st, 0, wxALIGN_CENTER_VERTICAL);
             grid->Add(c, 1, wxEXPAND);
+            rows_.push_back({st, c});
             return c;
         };
         (void)addRow;
 
+        type_ = mk("&Tipo de unidad:", [&] { return new wxChoice(this, wxID_ANY); });
         name_ = mk("&Nombre de la unidad:", [&] { return new wxTextCtrl(this, wxID_ANY, d ? U(d->name) : wxString()); });
-        type_ = mk("&Tipo:", [&] { return new wxChoice(this, wxID_ANY); });
         for (auto& t : types) type_->Append(U(t["name"].get<std::string>()), new wxStringClientData(U(t["id"].get<std::string>())));
-        host_ = mk("&Servidor o dirección (en WebDAV, la URL completa):", [&] { return new wxTextCtrl(this, wxID_ANY, d ? U(d->host) : wxString()); });
+        host_ = mk(U8("&Servidor o dirección (en WebDAV, la URL completa):"), [&] { return new wxTextCtrl(this, wxID_ANY, d ? U(d->host) : wxString()); });
         port_ = mk("&Puerto (0 = el habitual):", [&] { return new wxSpinCtrl(this, wxID_ANY, wxEmptyString, wxDefaultPosition, wxDefaultSize, wxSP_ARROW_KEYS, 0, 65535, d ? d->port : 0); });
         user_ = mk("&Usuario:", [&] { return new wxTextCtrl(this, wxID_ANY, d ? U(d->user) : wxString()); });
-        pass_ = mk(edit_ ? "&Contraseña (vacia = no cambiarla):" : "&Contraseña:", [&] { return new wxTextCtrl(this, wxID_ANY, wxEmptyString, wxDefaultPosition, wxDefaultSize, wxTE_PASSWORD); });
+        pass_ = mk(edit_ ? U8("&Contraseña (vacia = no cambiarla):") : U8("&Contraseña:"), [&] { return new wxTextCtrl(this, wxID_ANY, wxEmptyString, wxDefaultPosition, wxDefaultSize, wxTE_PASSWORD); });
         path_ = mk("Carpeta &remota inicial:", [&] { return new wxTextCtrl(this, wxID_ANY, d ? U(d->remotePath) : wxString("/")); });
         letter_ = mk("&Letra de unidad:", [&] { return new wxChoice(this, wxID_ANY); });
         for (wxUniChar c : freeLetters) letter_->Append(wxString(c));
@@ -90,12 +92,12 @@ public:
         key_ = mk("Archivo de clave &privada SSH (opcional, solo SFTP):", [&] { return new wxTextCtrl(this, wxID_ANY, d ? U(d->sshKeyFile) : wxString()); });
         fp_ = mk("&Huella SHA256 del servidor SSH (opcional, solo SFTP):", [&] { return new wxTextCtrl(this, wxID_ANY, d ? U(d->sshFingerprint) : wxString()); });
         rc_ = mk("Memoria para &lectura anticipada, en MB (0 = ninguna):", [&] { return new wxSpinCtrl(this, wxID_ANY, wxEmptyString, wxDefaultPosition, wxDefaultSize, wxSP_ARROW_KEYS, 0, 1024, d ? d->readCacheMB : 32); });
-        wb_ = mk("Tamaño maximo de un archivo que se escribe, en &MB:", [&] { return new wxSpinCtrl(this, wxID_ANY, wxEmptyString, wxDefaultPosition, wxDefaultSize, wxSP_ARROW_KEYS, 1, 8192, d ? d->writeBufferMB : 256); });
+        wb_ = mk(U8("Tamaño maximo de un archivo que se escribe, en &MB:"), [&] { return new wxSpinCtrl(this, wxID_ANY, wxEmptyString, wxDefaultPosition, wxDefaultSize, wxSP_ARROW_KEYS, 1, 8192, d ? d->writeBufferMB : 256); });
 
         top->Add(grid, 1, wxEXPAND | wxALL, 10);
 
         auto* btns = new wxBoxSizer(wxHORIZONTAL);
-        auto* test = new wxButton(this, wxID_ANY, "&Probar conexión");
+        auto* test = new wxButton(this, wxID_ANY, U8("&Probar conexión"));
         btns->Add(test, 0, wxRIGHT, 10);
         btns->AddStretchSpacer();
         auto* ok = new wxButton(this, wxID_OK, "&Aceptar");
@@ -118,9 +120,12 @@ public:
             letter_->SetSelection(li != wxNOT_FOUND ? li : 0);
         } else if (letter_->GetCount()) letter_->SetSelection(0);
 
+        type_->Bind(wxEVT_CHOICE, [this](wxCommandEvent&) { UpdateFields(); });
+        UpdateFields();
+        SetMinSize(wxSize(560, -1));
         test->Bind(wxEVT_BUTTON, &DriveDialog::OnTest, this);
         ok->Bind(wxEVT_BUTTON, &DriveDialog::OnOk, this);
-        name_->SetFocus();
+        type_->SetFocus();
     }
 
     json toJsonReq() const {
@@ -159,15 +164,33 @@ private:
         json req = {{"cmd", "test"}, {"drive", toJsonReq()}};
         json resp;
         if (!call(req, resp, this)) return;
-        if (!resp.value("ok", false)) { wxMessageBox(U(resp.value("error", "Error")), "Probar conexión", wxOK | wxICON_ERROR, this); return; }
-        wxMessageBox(U(resp.value("message", "")), "Probar conexión", wxOK | (resp.value("success", false) ? wxICON_INFORMATION : wxICON_WARNING), this);
+        if (!resp.value("ok", false)) { wxMessageBox(U(resp.value("error", "Error")), U8("Probar conexión"), wxOK | wxICON_ERROR, this); return; }
+        wxMessageBox(U(resp.value("message", "")), U8("Probar conexión"), wxOK | (resp.value("success", false) ? wxICON_INFORMATION : wxICON_WARNING), this);
     }
 
     void OnOk(wxCommandEvent& e) {
         if (name_->GetValue().Trim().empty()) { wxMessageBox("Escribe un nombre para la unidad.", "Falta un dato", wxOK | wxICON_WARNING, this); name_->SetFocus(); return; }
-        if (host_->GetValue().Trim().empty()) { wxMessageBox("Escribe el servidor o la dirección.", "Falta un dato", wxOK | wxICON_WARNING, this); host_->SetFocus(); return; }
+        if (host_->GetValue().Trim().empty()) { wxMessageBox(U8("Escribe el servidor o la dirección."), "Falta un dato", wxOK | wxICON_WARNING, this); host_->SetFocus(); return; }
         if (letter_->GetSelection() < 0) { wxMessageBox("Elige una letra de unidad.", "Falta un dato", wxOK | wxICON_WARNING, this); letter_->SetFocus(); return; }
         e.Skip();
+    }
+
+    struct Row { wxStaticText* label; wxWindow* ctl; };
+    std::vector<Row> rows_;
+    void showRow(wxWindow* ctl, bool show) {
+        for (auto& r : rows_) if (r.ctl == ctl) { r.label->Show(show); r.ctl->Show(show); }
+    }
+    void UpdateFields() {
+        int ts = type_->GetSelection();
+        std::string t = ts >= 0 ? S(((wxStringClientData*)type_->GetClientObject(ts))->GetData()) : "ftp";
+        bool ftp = t == "ftp", sftp = t == "sftp", dav = t == "webdav";
+        showRow(tls_, ftp);
+        showRow(verify_, ftp || dav);
+        showRow(key_, sftp);
+        showRow(fp_, sftp);
+        showRow(user_, true);
+        Layout();
+        Fit();
     }
 
     bool edit_ = false;
@@ -181,7 +204,7 @@ private:
 // ---------------------------------------------------------------- Ventana principal
 class MainFrame : public wxFrame {
 public:
-    MainFrame() : wxFrame(nullptr, wxID_ANY, "Servicios Radio Drive - Administración", wxDefaultPosition, wxSize(760, 460)) {
+    MainFrame() : wxFrame(nullptr, wxID_ANY, U8("Servicios Radio Drive - Administración"), wxDefaultPosition, wxSize(760, 460)) {
         auto* panel = new wxPanel(this);
         auto* top = new wxBoxSizer(wxVERTICAL);
         auto* label = new wxStaticText(panel, wxID_ANY, "&Unidades:");
@@ -199,7 +222,7 @@ public:
             b->Bind(wxEVT_BUTTON, fn, this);
             return b;
         };
-        add("&Añadir", &MainFrame::OnAdd);
+        add(U8("&Añadir"), &MainFrame::OnAdd);
         btnEdit_ = add("&Editar", &MainFrame::OnEdit);
         btnDel_ = add("E&liminar", &MainFrame::OnDelete);
         btnRemount_ = add("&Reconectar", &MainFrame::OnRemount);
@@ -248,7 +271,7 @@ private:
             list_->SetItemState(sel, wxLIST_STATE_SELECTED | wxLIST_STATE_FOCUSED, wxLIST_STATE_SELECTED | wxLIST_STATE_FOCUSED);
         }
         if (!resp.value("dokan", true)) {
-            wxMessageBox("El controlador Dokan no está instalado o no responde. Las unidades no se podran montar hasta que se instale.", "Servicios Radio Drive", wxOK | wxICON_WARNING, this);
+            wxMessageBox(U8("El controlador Dokan no está instalado o no responde. Las unidades no se podran montar hasta que se instale."), "Servicios Radio Drive", wxOK | wxICON_WARNING, this);
         }
         SetStatusText(wxString::Format("%d unidades", (int)drives_.size()));
     }
@@ -275,11 +298,11 @@ private:
         wxBusyCursor busy;
         json resp;
         if (!call({{"cmd", "add"}, {"drive", dlg.toJsonReq()}}, resp, this)) return;
-        if (!resp.value("ok", false)) { wxMessageBox(U(resp.value("error", "Error")), "No se pudo añadir", wxOK | wxICON_ERROR, this); return; }
+        if (!resp.value("ok", false)) { wxMessageBox(U(resp.value("error", "Error")), U8("No se pudo añadir"), wxOK | wxICON_ERROR, this); return; }
         std::string id = resp["drive"].value("id", "");
         Reload(id);
-        if (resp.contains("warning")) wxMessageBox(U(resp["warning"].get<std::string>()), "Unidad añadida con un aviso", wxOK | wxICON_WARNING, this);
-        else wxMessageBox("Unidad añadida y conectada.", "Servicios Radio Drive", wxOK | wxICON_INFORMATION, this);
+        if (resp.contains("warning")) wxMessageBox(U(resp["warning"].get<std::string>()), U8("Unidad añadida con un aviso"), wxOK | wxICON_WARNING, this);
+        else wxMessageBox(U8("Unidad añadida y conectada."), "Servicios Radio Drive", wxOK | wxICON_INFORMATION, this);
     }
 
     void DoEdit() {
@@ -304,7 +327,7 @@ private:
         int i = selected();
         if (i < 0 || i >= (int)drives_.size()) return;
         DriveConfig c = drives_[i];
-        int a = wxMessageBox("¿Eliminar la unidad \"" + U(c.name) + "\" (" + U(c.letter) + ":)? Se desconectara. Los archivos del servidor no se tocan.", "Eliminar unidad", wxYES_NO | wxNO_DEFAULT | wxICON_QUESTION, this);
+        int a = wxMessageBox(U8("¿Eliminar la unidad \"") + U(c.name) + "\" (" + U(c.letter) + ":)? Se desconectara. Los archivos del servidor no se tocan.", "Eliminar unidad", wxYES_NO | wxNO_DEFAULT | wxICON_QUESTION, this);
         if (a != wxYES) return;
         wxBusyCursor busy;
         json resp;
