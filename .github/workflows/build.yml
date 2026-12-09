@@ -1,0 +1,127 @@
+name: Compilar Windows x64
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, desarrollo]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: vcpkg (cache)
+        id: cache-vcpkg
+        uses: actions/cache@v4
+        with:
+          path: |
+            C:\vcpkg\downloads
+            C:\vcpkg\packages
+          key: vcpkg-${{ runner.os }}-${{ hashFiles('vcpkg.json') }}
+          restore-keys: vcpkg-${{ runner.os }}-
+
+      - name: Descargar Dokan (librerias e instalador)
+        shell: pwsh
+        run: |
+          $rel = "https://github.com/dokan-dev/dokany/releases/download/v2.3.1.1000"
+          Invoke-WebRequest "$rel/dokan.zip" -OutFile dokan.zip
+          Expand-Archive dokan.zip -DestinationPath dokan-pkg
+          Invoke-WebRequest "$rel/Dokan_x64.msi" -OutFile installer/Dokan_x64.msi
+          $tag = "v2.3.1.1000"
+          New-Item -ItemType Directory -Force dokan-inc | Out-Null
+          Invoke-WebRequest "https://raw.githubusercontent.com/dokan-dev/dokany/$tag/dokan/dokan.h" -OutFile dokan-inc/dokan.h
+          Invoke-WebRequest "https://raw.githubusercontent.com/dokan-dev/dokany/$tag/dokan/fileinfo.h" -OutFile dokan-inc/fileinfo.h
+          Invoke-WebRequest "https://raw.githubusercontent.com/dokan-dev/dokany/$tag/sys/public.h" -OutFile dokan-inc/public.h
+
+      - name: Configurar CMake
+        run: |
+          cmake -B build -G "Visual Studio 17 2022" -A x64 `
+            -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" `
+            -DVCPKG_TARGET_TRIPLET=x64-windows-static `
+            -DDOKAN_INCLUDE="$PWD/dokan-inc" `
+            -DDOKAN_LIB="$PWD/dokan-pkg/x64/Release/dokan2.lib"
+
+      - name: Compilar
+        run: cmake --build build --config Release
+
+      - name: Levantar servidores de prueba (FTP y WebDAV)
+        shell: pwsh
+        run: |
+          python -m pip install pyftpdlib wsgidav cheroot
+          @'
+          import os, sys, threading
+          from pyftpdlib.authorizers import DummyAuthorizer
+          from pyftpdlib.handlers import FTPHandler
+          from pyftpdlib.servers import FTPServer
+          root = os.path.abspath("ftproot")
+          os.makedirs(root, exist_ok=True)
+          a = DummyAuthorizer()
+          a.add_user("testuser", "testpass", root, perm="elradfmwMT")
+          h = FTPHandler
+          h.authorizer = a
+          FTPServer(("127.0.0.1", 2121), h).serve_forever()
+          '@ | Out-File ftpserver.py -Encoding utf8
+          @'
+          import os
+          from wsgidav.wsgidav_app import WsgiDAVApp
+          from cheroot import wsgi
+          root = os.path.abspath("davroot")
+          os.makedirs(root, exist_ok=True)
+          config = {
+              "host": "127.0.0.1", "port": 8090,
+              "provider_mapping": {"/": root},
+              "http_authenticator": {"domain_controller": None, "accept_basic": True, "accept_digest": True, "default_to_digest": True},
+              "simple_dc": {"user_mapping": {"*": {"davuser": {"password": "davpass"}}}},
+              "verbose": 1,
+          }
+          app = WsgiDAVApp(config)
+          wsgi.Server(("127.0.0.1", 8090), app).start()
+          '@ | Out-File davserver.py -Encoding utf8
+          Start-Process python -ArgumentList ftpserver.py -WorkingDirectory $PWD
+          Start-Process python -ArgumentList davserver.py -WorkingDirectory $PWD
+          Start-Sleep -Seconds 4
+
+      - name: Autopruebas
+        shell: pwsh
+        run: |
+          $env:SRD_CONFIG_DIR = "$env:TEMP\srd-test-cfg"
+          & build\Release\srd_selftest.exe
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          & build\Release\srd_selftest.exe --server ftp 127.0.0.1:2121 testuser testpass
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Autoprueba WebDAV
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $env:SRD_CONFIG_DIR = "$env:TEMP\srd-test-cfg"
+          & build\Release\srd_selftest.exe --server webdav http://127.0.0.1:8090 davuser davpass
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Instalar Inno Setup
+        run: choco install innosetup -y --no-progress
+
+      - name: Crear instalador
+        run: |
+          Copy-Item build\Release\ServiciosRadioDriveService.exe dist\ServiciosRadioDriveService.exe
+          Copy-Item build\Release\ServiciosRadioDriveAdmin.exe dist\ServiciosRadioDriveAdmin.exe
+          iscc installer\drive.iss
+
+      - name: Subir artefacto
+        uses: actions/upload-artifact@v4
+        with:
+          name: ServiciosRadioDrive-Setup
+          path: installer-output\ServiciosRadioDrive-Setup.exe
+
+      - name: Publicar prerelease
+        if: github.event_name == 'workflow_dispatch'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v0.1.0-dev
+          name: Servicios Radio Drive 0.1.0 (prueba)
+          prerelease: true
+          files: installer-output/ServiciosRadioDrive-Setup.exe

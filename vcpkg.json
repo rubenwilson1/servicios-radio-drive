@@ -1,0 +1,8 @@
+{
+  "name": "servicios-radio-drive",
+  "version-string": "0.1.0",
+  "dependencies": [
+    { "name": "curl", "features": ["ssl", "ssh", "sspi"] },
+    "wxwidgets"
+  ]
+}
