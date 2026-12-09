@@ -81,6 +81,10 @@ static UpdateInfo checkUpdate() {
     struct curl_slist* hs = curl_slist_append(nullptr, "Accept: application/vnd.github+json");
     curl_easy_setopt(h, CURLOPT_URL, "https://api.github.com/repos/rubenwilson1/servicios-radio-drive/releases?per_page=20");
     curl_easy_setopt(h, CURLOPT_USERAGENT, "ServiciosRadioDrive");
+    char eb[CURL_ERROR_SIZE]; eb[0] = 0;
+    curl_easy_setopt(h, CURLOPT_ERRORBUFFER, eb);
+    curl_easy_setopt(h, CURLOPT_SSL_OPTIONS, (long)(CURLSSLOPT_REVOKE_BEST_EFFORT | CURLSSLOPT_NATIVE_CA));
+    curl_easy_setopt(h, CURLOPT_CONNECTTIMEOUT, 15L);
     curl_easy_setopt(h, CURLOPT_HTTPHEADER, hs);
     curl_easy_setopt(h, CURLOPT_FOLLOWLOCATION, 1L);
     curl_easy_setopt(h, CURLOPT_TIMEOUT, 25L);
@@ -90,9 +94,15 @@ static UpdateInfo checkUpdate() {
     CURLcode rc = curl_easy_perform(h);
     long http = 0;
     curl_easy_getinfo(h, CURLINFO_RESPONSE_CODE, &http);
+    if (rc != CURLE_OK || http != 200) {
+        r.error = "No se pudo consultar si hay versiones nuevas. ";
+        if (rc != CURLE_OK) r.error += std::string("Error de conexión: ") + (eb[0] ? eb : curl_easy_strerror(rc));
+        else r.error += "El servidor respondió con el código " + std::to_string(http) + ".";
+        curl_slist_free_all(hs); curl_easy_cleanup(h);
+        return r;
+    }
     curl_slist_free_all(hs);
     curl_easy_cleanup(h);
-    if (rc != CURLE_OK || http != 200) { r.error = "No se pudo consultar si hay versiones nuevas."; return r; }
     json j = json::parse(body, nullptr, false);
     if (!j.is_array()) { r.error = "Respuesta no válida del servidor de actualizaciones."; return r; }
     for (auto& rel : j) {
@@ -130,6 +140,7 @@ static bool downloadAndInstall(const UpdateInfo& u, wxWindow* parent) {
     curl_easy_setopt(h, CURLOPT_URL, u.url.c_str());
     curl_easy_setopt(h, CURLOPT_USERAGENT, "ServiciosRadioDrive");
     curl_easy_setopt(h, CURLOPT_FOLLOWLOCATION, 1L);
+    curl_easy_setopt(h, CURLOPT_SSL_OPTIONS, (long)(CURLSSLOPT_REVOKE_BEST_EFFORT | CURLSSLOPT_NATIVE_CA));
     curl_easy_setopt(h, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(h, CURLOPT_LOW_SPEED_LIMIT, 1L);
     curl_easy_setopt(h, CURLOPT_LOW_SPEED_TIME, 60L);
