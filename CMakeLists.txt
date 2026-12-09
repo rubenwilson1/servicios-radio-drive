@@ -23,7 +23,7 @@ target_link_libraries(srd_core PUBLIC CURL::libcurl)
 target_link_libraries(srd_core PRIVATE crypt32)
 target_compile_definitions(srd_core PRIVATE SRD_VERSION="${PROJECT_VERSION}")
 
-add_executable(ServiciosRadioDriveService WIN32
+add_executable(ServiciosRadioDriveService
     src/service/service_main.cpp
     src/service/dokan_fs.cpp
 )
