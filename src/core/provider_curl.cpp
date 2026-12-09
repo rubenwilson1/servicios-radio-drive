@@ -66,6 +66,13 @@ struct ReadSrc {
     const std::string* data;
     size_t pos = 0;
 };
+int seekCb(void* ud, curl_off_t offset, int origin) {
+    if (origin != SEEK_SET) return CURL_SEEKFUNC_FAIL;
+    ReadSrc* s = (ReadSrc*)ud;
+    if ((uint64_t)offset > s->data->size()) return CURL_SEEKFUNC_FAIL;
+    s->pos = (size_t)offset;
+    return CURL_SEEKFUNC_OK;
+}
 size_t readCb(char* buf, size_t sz, size_t n, void* ud) {
     ReadSrc* r = (ReadSrc*)ud;
     size_t want = sz * n;
@@ -253,6 +260,8 @@ public:
             curl_easy_setopt(h, CURLOPT_UPLOAD, 1L);
             curl_easy_setopt(h, CURLOPT_READFUNCTION, readCb);
             curl_easy_setopt(h, CURLOPT_READDATA, &src);
+            curl_easy_setopt(h, CURLOPT_SEEKFUNCTION, seekCb);
+            curl_easy_setopt(h, CURLOPT_SEEKDATA, &src);
             curl_easy_setopt(h, CURLOPT_INFILESIZE_LARGE, (curl_off_t)data.size());
             curl_easy_setopt(h, CURLOPT_WRITEFUNCTION, discardCb);
             e = perform(h, true);
@@ -265,6 +274,8 @@ public:
             curl_easy_setopt(h, CURLOPT_UPLOAD, 1L);
             curl_easy_setopt(h, CURLOPT_READFUNCTION, readCb);
             curl_easy_setopt(h, CURLOPT_READDATA, &src);
+            curl_easy_setopt(h, CURLOPT_SEEKFUNCTION, seekCb);
+            curl_easy_setopt(h, CURLOPT_SEEKDATA, &src);
             curl_easy_setopt(h, CURLOPT_INFILESIZE_LARGE, (curl_off_t)data.size());
             curl_easy_setopt(h, CURLOPT_WRITEFUNCTION, discardCb);
             e = perform(h, false);
@@ -278,7 +289,7 @@ public:
         std::string p = normalizePath(path);
         Err e;
         if (proto_ == Proto::Dav) e = davSimple("MKCOL", p, "");
-        else if (proto_ == Proto::Ftp) e = ftpQuote({"MKD " + relCmd(p)});
+        else if (proto_ == Proto::Ftp) e = ftpQuote({"MKD " + absPath(p)});
         else e = ftpQuote({"mkdir " + sftpArg(absPath(p))});
         touch(p);
         return e;
@@ -288,7 +299,7 @@ public:
         std::string p = normalizePath(path);
         Err e;
         if (proto_ == Proto::Dav) e = davSimple("DELETE", p, "");
-        else if (proto_ == Proto::Ftp) e = ftpQuote({"DELE " + relCmd(p)});
+        else if (proto_ == Proto::Ftp) e = ftpQuote({"DELE " + absPath(p)});
         else e = ftpQuote({"rm " + sftpArg(absPath(p))});
         touch(p);
         return e;
@@ -302,7 +313,7 @@ public:
             if (list(p, items) == Err::Ok && !items.empty()) return Err::NotEmpty;
             e = davSimple("DELETE", p, "");
         } else {
-            if (proto_ == Proto::Ftp) e = ftpQuote({"RMD " + relCmd(p)});
+            if (proto_ == Proto::Ftp) e = ftpQuote({"RMD " + absPath(p)});
             else e = ftpQuote({"rmdir " + sftpArg(absPath(p))});
             if (e != Err::Ok) {
                 invalidate();
@@ -332,7 +343,7 @@ public:
             curl_slist_free_all(hs);
             release(h);
         } else if (proto_ == Proto::Ftp) {
-            e = ftpQuote({"RNFR " + relCmd(a), "RNTO " + relCmd(b)});
+            e = ftpQuote({"RNFR " + absPath(a), "RNTO " + absPath(b)});
         } else {
             e = ftpQuote({"rename " + sftpArg(absPath(a)) + " " + sftpArg(absPath(b))});
         }
