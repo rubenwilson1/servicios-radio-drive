@@ -11,6 +11,7 @@
 #include <thread>
 
 #include <windows.h>
+#include <shellapi.h>
 
 #include "../core/config.h"
 #include "../core/ipc.h"
