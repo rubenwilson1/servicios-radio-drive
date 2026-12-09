@@ -11,6 +11,8 @@ typedef LONG NTSTATUS;
 #include <dokan.h>
 
 #include <algorithm>
+#include <chrono>
+#include <mutex>
 #include <cstring>
 #include <fstream>
 #include <map>
@@ -49,6 +51,10 @@ struct DriveMount::Impl {
     DOKAN_OPERATIONS ops;
     DOKAN_OPTIONS opts;
     size_t maxWrite = 256u * 1024 * 1024;
+    std::mutex spMu;
+    std::chrono::steady_clock::time_point spT;
+    bool spOk = false, spHave = false;
+    uint64_t spTotal = 0, spFree = 0;
 
     std::shared_ptr<FileBuf> bufFor(const std::string& path, bool create) {
         std::lock_guard<std::mutex> g(bufMu);
@@ -446,12 +452,36 @@ NTSTATUS DOKAN_CALLBACK d_SetAllocationSize(LPCWSTR, LONGLONG alloc, PDOKAN_FILE
 NTSTATUS DOKAN_CALLBACK d_LockFile(LPCWSTR, LONGLONG, LONGLONG, PDOKAN_FILE_INFO) { return STATUS_SUCCESS; }
 NTSTATUS DOKAN_CALLBACK d_UnlockFile(LPCWSTR, LONGLONG, LONGLONG, PDOKAN_FILE_INFO) { return STATUS_SUCCESS; }
 
-NTSTATUS DOKAN_CALLBACK d_GetDiskFreeSpace(PULONGLONG avail, PULONGLONG total, PULONGLONG totalFree, PDOKAN_FILE_INFO) {
-    // El servidor no informa del espacio: se muestra un valor grande fijo.
+NTSTATUS DOKAN_CALLBACK d_GetDiskFreeSpace(PULONGLONG avail, PULONGLONG total, PULONGLONG totalFree, PDOKAN_FILE_INFO fi) {
+    // Tamaño real si el servidor lo informa (cuota de Google Drive, Dropbox, WebDAV); si no, 1 TB fijo para no bloquear las copias.
     const ULONGLONG tb = 1024ULL * 1024ULL * 1024ULL * 1024ULL;
-    *total = 8 * tb;
-    *avail = 8 * tb;
-    *totalFree = 8 * tb;
+    uint64_t t = 0, f = 0;
+    bool ok = false;
+    DriveMount::Impl* m = implOf(fi);
+    if (m && m->prov) {
+        auto now = std::chrono::steady_clock::now();
+        bool stale;
+        {
+            std::lock_guard<std::mutex> g(m->spMu);
+            stale = !m->spHave || now - m->spT > std::chrono::seconds(60);
+            if (!stale) { ok = m->spOk; t = m->spTotal; f = m->spFree; }
+        }
+        if (stale) {
+            uint64_t t2 = 0, f2 = 0;
+            bool ok2 = m->prov->space(t2, f2);
+            std::lock_guard<std::mutex> g(m->spMu);
+            m->spHave = true;
+            m->spT = std::chrono::steady_clock::now();
+            m->spOk = ok2;
+            m->spTotal = t2;
+            m->spFree = f2;
+            ok = ok2; t = t2; f = f2;
+        }
+    }
+    if (!ok) { t = tb; f = tb; }
+    *total = t;
+    *avail = f;
+    *totalFree = f;
     return STATUS_SUCCESS;
 }
 

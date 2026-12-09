@@ -493,6 +493,22 @@ public:
         return true;
     }
 
+    bool space(uint64_t& total, uint64_t& fr) override {
+        Req r = postNoArg("https://api.dropboxapi.com/2/users/get_space_usage");
+        Resp resp = api(r);
+        if (resp.code != 200) return false;
+        json d = json::parse(resp.body, nullptr, false);
+        if (!d.is_object() || !d.contains("allocation") || !d["allocation"].is_object()) return false;
+        uint64_t used = d.value("used", (uint64_t)0);
+        const json& al = d["allocation"];
+        uint64_t allocated = al.value("allocated", (uint64_t)0);
+        if (al.value(".tag", "") == "team") used = al.value("used", used);
+        if (allocated == 0) return false;
+        total = allocated;
+        fr = allocated > used ? allocated - used : 0;
+        return true;
+    }
+
     static std::string dbMsg(const Resp& r) {
         if (r.rc != CURLE_OK) return "Sin conexión con Dropbox.";
         json d = json::parse(r.body, nullptr, false);
@@ -907,6 +923,25 @@ public:
         std::string who = d.is_object() && d.contains("user") ? d["user"].value("emailAddress", "") : "";
         message = "Conexión correcta con Google Drive" + (who.empty() ? std::string() : " (cuenta " + who + ")") + ".";
         return true;
+    }
+
+    bool space(uint64_t& total, uint64_t& fr) override {
+        Req r;
+        r.url = std::string(kApi) + "about?fields=" + urlEnc("storageQuota(limit,usage)");
+        Resp resp = api(r);
+        if (resp.code != 200) return false;
+        json d = json::parse(resp.body, nullptr, false);
+        if (!d.is_object() || !d.contains("storageQuota") || !d["storageQuota"].is_object()) return false;
+        const json& q = d["storageQuota"];
+        if (!q.contains("limit")) return false;  // cuentas sin límite: no hay un total que mostrar
+        try {
+            uint64_t limit = std::stoull(q["limit"].get<std::string>());
+            uint64_t usage = std::stoull(q.value("usage", std::string("0")));
+            if (limit == 0) return false;
+            total = limit;
+            fr = limit > usage ? limit - usage : 0;
+            return true;
+        } catch (...) { return false; }
     }
 
     static std::string gMsg(const Resp& r) {

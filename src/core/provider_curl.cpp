@@ -217,6 +217,53 @@ public:
         return Err::Ok;
     }
 
+    // WebDAV: cuota según RFC 4331. Otros protocolos no la informan.
+    bool space(uint64_t& total, uint64_t& fr) override {
+        if (proto_ != Proto::Dav) return false;
+        CURL* h = acquire();
+        std::string url = davUrl("/");
+        static const char body[] =
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?><d:propfind xmlns:d=\"DAV:\"><d:prop>"
+            "<d:quota-available-bytes/><d:quota-used-bytes/></d:prop></d:propfind>";
+        struct curl_slist* hs = nullptr;
+        hs = curl_slist_append(hs, "Depth: 0");
+        hs = curl_slist_append(hs, "Content-Type: application/xml; charset=utf-8");
+        std::string resp;
+        WriteSink sink;
+        sink.out = &resp;
+        curl_easy_setopt(h, CURLOPT_URL, url.c_str());
+        curl_easy_setopt(h, CURLOPT_CUSTOMREQUEST, "PROPFIND");
+        curl_easy_setopt(h, CURLOPT_POSTFIELDS, body);
+        curl_easy_setopt(h, CURLOPT_POSTFIELDSIZE, (long)(sizeof(body) - 1));
+        curl_easy_setopt(h, CURLOPT_HTTPHEADER, hs);
+        curl_easy_setopt(h, CURLOPT_WRITEFUNCTION, writeCb);
+        curl_easy_setopt(h, CURLOPT_WRITEDATA, &sink);
+        CURLcode rc = curl_easy_perform(h);
+        long code = 0;
+        curl_easy_getinfo(h, CURLINFO_RESPONSE_CODE, &code);
+        curl_slist_free_all(hs);
+        release(h);
+        if (rc != CURLE_OK || code != 207) return false;
+        auto grab = [&](const char* tag, uint64_t& v) {
+            size_t p = resp.find(tag);
+            if (p == std::string::npos) return false;
+            p = resp.find('>', p);
+            if (p == std::string::npos) return false;
+            p++;
+            size_t e = resp.find('<', p);
+            std::string t = resp.substr(p, e == std::string::npos ? std::string::npos : e - p);
+            if (t.empty() || !isdigit((unsigned char)t[0])) return false;
+            v = strtoull(t.c_str(), nullptr, 10);
+            return true;
+        };
+        uint64_t avail = 0, used = 0;
+        if (!grab("quota-available-bytes", avail)) return false;
+        grab("quota-used-bytes", used);
+        total = used + avail;
+        fr = avail;
+        return total > 0;
+    }
+
     Err read(const std::string& path, uint64_t offset, void* buf, size_t len, size_t& got) override {
         got = 0;
         if (len == 0) return Err::Ok;
