@@ -493,6 +493,74 @@ public:
         return true;
     }
 
+    static std::string dbMsg(const Resp& r) {
+        if (r.rc != CURLE_OK) return "Sin conexión con Dropbox.";
+        json d = json::parse(r.body, nullptr, false);
+        std::string m = d.is_object() ? d.value("error_summary", "") : std::string();
+        if (r.code == 401) return "Dropbox no acepta la autorización. Vuelve a conectar la cuenta en el panel.";
+        if (m.find("missing_scope") != std::string::npos) return "Falta un permiso de Dropbox para compartir. Vuelve a conectar la cuenta.";
+        return m.empty() ? "Dropbox respondió con un error (" + std::to_string(r.code) + ")." : "Dropbox: " + m;
+    }
+
+    Err shareLink(const std::string& path, std::string& url, std::string& msg) override {
+        std::string p = normalizePath(path);
+        if (p == "/") { msg = "No se puede compartir la raíz de la unidad."; return Err::Denied; }
+        Resp r;
+        Err e = rpc("sharing/create_shared_link_with_settings", {{"path", dbPath(p)}}, r);
+        if (e == Err::Ok) {
+            json d = json::parse(r.body, nullptr, false);
+            url = d.is_object() ? d.value("url", "") : std::string();
+            if (!url.empty()) return Err::Ok;
+        } else if (r.code == 409 && r.body.find("shared_link_already_exists") != std::string::npos) {
+            Resp r2;
+            if (rpc("sharing/list_shared_links", {{"path", dbPath(p)}, {"direct_only", true}}, r2) == Err::Ok) {
+                json d = json::parse(r2.body, nullptr, false);
+                if (d.is_object() && d.contains("links") && d["links"].is_array() && !d["links"].empty()) {
+                    url = d["links"][0].value("url", "");
+                    if (!url.empty()) return Err::Ok;
+                }
+            }
+        }
+        msg = dbMsg(r);
+        return e == Err::Ok ? Err::IO : e;
+    }
+
+    Err invite(const std::string& path, const std::string& email, bool canEdit, std::string& msg) override {
+        std::string p = normalizePath(path);
+        if (p == "/") { msg = "No se puede compartir la raíz de la unidad."; return Err::Denied; }
+        FileEntry fe;
+        Err se = stat(p, fe);
+        if (se != Err::Ok) { msg = "No se encontró el elemento en Dropbox."; return se; }
+        json member = {{".tag", "email"}, {"email", email}};
+        Resp r;
+        if (!fe.isDir) {
+            Err e = rpc("sharing/add_file_member", {{"file", dbPath(p)}, {"members", json::array({member})}, {"access_level", {{".tag", canEdit ? "editor" : "viewer"}}}, {"quiet", false}}, r);
+            if (e != Err::Ok) msg = dbMsg(r);
+            return e;
+        }
+        Err e = rpc("sharing/share_folder", {{"path", dbPath(p)}}, r);
+        if (e != Err::Ok) { msg = dbMsg(r); return e; }
+        json d = json::parse(r.body, nullptr, false);
+        std::string fid = d.is_object() ? d.value("shared_folder_id", "") : std::string();
+        if (fid.empty() && d.is_object() && d.contains("async_job_id")) {
+            std::string job = d.value("async_job_id", "");
+            for (int i = 0; i < 20 && fid.empty(); i++) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1000));
+                Resp jr;
+                if (rpc("sharing/check_share_job_status", {{"async_job_id", job}}, jr) != Err::Ok) { msg = dbMsg(jr); return Err::IO; }
+                json jd = json::parse(jr.body, nullptr, false);
+                if (jd.is_object() && jd.value(".tag", "") == "complete") fid = jd.value("shared_folder_id", "");
+                else if (jd.is_object() && jd.value(".tag", "") == "failed") { msg = "Dropbox no pudo compartir la carpeta."; return Err::IO; }
+            }
+        }
+        if (fid.empty()) { msg = "Dropbox no devolvió la carpeta compartida."; return Err::IO; }
+        json mem = {{"member", member}, {"access_level", {{".tag", canEdit ? "editor" : "viewer"}}}};
+        Resp r3;
+        e = rpc("sharing/add_folder_member", {{"shared_folder_id", fid}, {"members", json::array({mem})}, {"quiet", false}}, r3);
+        if (e != Err::Ok) msg = dbMsg(r3);
+        return e;
+    }
+
 protected:
     static constexpr size_t kSingle = 140u * 1024 * 1024;
     static constexpr size_t kChunk = 64u * 1024 * 1024;
@@ -839,6 +907,52 @@ public:
         std::string who = d.is_object() && d.contains("user") ? d["user"].value("emailAddress", "") : "";
         message = "Conexión correcta con Google Drive" + (who.empty() ? std::string() : " (cuenta " + who + ")") + ".";
         return true;
+    }
+
+    static std::string gMsg(const Resp& r) {
+        if (r.rc != CURLE_OK) return "Sin conexión con Google Drive.";
+        json d = json::parse(r.body, nullptr, false);
+        std::string m = d.is_object() && d.contains("error") && d["error"].is_object() ? d["error"].value("message", "") : std::string();
+        if (r.code == 401) return "Google no acepta la autorización. Vuelve a conectar la cuenta en el panel.";
+        return m.empty() ? "Google Drive respondió con un error (" + std::to_string(r.code) + ")." : "Google Drive: " + m;
+    }
+
+    Err shareLink(const std::string& path, std::string& url, std::string& msg) override {
+        std::string p = normalizePath(path);
+        Node n;
+        Err e = resolve(p, n);
+        if (e != Err::Ok) { msg = "No se encontró el elemento en Google Drive."; return e; }
+        if (n.id[0] == '@' || n.id.empty()) { msg = "Esta carpeta es un grupo de Servicios Radio Drive y no se puede compartir. Entra en ella y comparte un elemento."; return Err::Denied; }
+        json m = {{"role", "reader"}, {"type", "anyone"}};
+        std::string body = m.dump();
+        Req r = jsonReq("POST", std::string(kApi) + "files/" + n.id + "/permissions?supportsAllDrives=true", m);
+        r.body = body.data();
+        r.bodyLen = body.size();
+        Resp resp = api(r);
+        if (resp.code != 200) { msg = gMsg(resp); return mapGoogle(resp) == Err::Ok ? Err::IO : mapGoogle(resp); }
+        Req g;
+        g.url = std::string(kApi) + "files/" + n.id + "?supportsAllDrives=true&fields=webViewLink";
+        Resp gr = api(g);
+        json d = json::parse(gr.body, nullptr, false);
+        url = gr.code == 200 && d.is_object() ? d.value("webViewLink", "") : std::string();
+        if (url.empty()) { msg = gMsg(gr); return Err::IO; }
+        return Err::Ok;
+    }
+
+    Err invite(const std::string& path, const std::string& email, bool canEdit, std::string& msg) override {
+        std::string p = normalizePath(path);
+        Node n;
+        Err e = resolve(p, n);
+        if (e != Err::Ok) { msg = "No se encontró el elemento en Google Drive."; return e; }
+        if (n.id[0] == '@' || n.id.empty()) { msg = "Esta carpeta es un grupo de Servicios Radio Drive y no se puede compartir. Entra en ella y comparte un elemento."; return Err::Denied; }
+        json m = {{"role", canEdit ? "writer" : "reader"}, {"type", "user"}, {"emailAddress", email}};
+        std::string body = m.dump();
+        Req r = jsonReq("POST", std::string(kApi) + "files/" + n.id + "/permissions?supportsAllDrives=true&sendNotificationEmail=true", m);
+        r.body = body.data();
+        r.bodyLen = body.size();
+        Resp resp = api(r);
+        if (resp.code != 200) { msg = gMsg(resp); return mapGoogle(resp) == Err::Ok ? Err::IO : mapGoogle(resp); }
+        return Err::Ok;
     }
 
 protected:

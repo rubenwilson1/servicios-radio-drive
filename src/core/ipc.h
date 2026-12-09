@@ -8,9 +8,10 @@
 namespace srd {
 
 constexpr const wchar_t* kPipeName = L"\\\\.\\pipe\\ServiciosRadioDrive";
+constexpr const wchar_t* kSharePipeName = L"\\\\.\\pipe\\ServiciosRadioDriveShare";
 constexpr const wchar_t* kServiceName = L"ServiciosRadioDrive";
 
 // Envia una peticion y espera la respuesta. false = no hay servicio o fallo de comunicación.
-bool ipcCall(const nlohmann::json& req, nlohmann::json& resp, std::string& error, unsigned timeoutMs = 90000);
+bool ipcCall(const nlohmann::json& req, nlohmann::json& resp, std::string& error, unsigned timeoutMs = 90000, const wchar_t* pipeName = kPipeName);
 
 }  // namespace srd

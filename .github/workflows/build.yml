@@ -110,6 +110,7 @@ jobs:
         run: |
           Copy-Item build\Release\ServiciosRadioDriveService.exe dist\ServiciosRadioDriveService.exe
           Copy-Item build\Release\ServiciosRadioDriveAdmin.exe dist\ServiciosRadioDriveAdmin.exe
+          Copy-Item build\Release\ServiciosRadioDriveShare.exe dist\ServiciosRadioDriveShare.exe
           iscc /DAppVersion=0.1.${{ github.run_number }} installer\drive.iss
 
       - name: Subir artefacto

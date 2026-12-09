@@ -202,7 +202,50 @@ json handle(const json& req) {
     return resp;
 }
 
-void serveClient(HANDLE pipe) {
+// Orden de compartir desde el menú del Explorador (cualquier usuario interactivo).
+json handleShare(const json& req) {
+    json resp;
+    std::string cmd = req.value("cmd", "");
+    std::string path = req.value("path", "");
+    if ((cmd != "sharelink" && cmd != "invite") || path.size() < 3 || path[1] != ':') {
+        resp["ok"] = false;
+        resp["error"] = "Petición no válida.";
+        return resp;
+    }
+    std::string letter(1, (char)toupper((unsigned char)path[0]));
+    DriveConfig cfg;
+    bool found = false;
+    {
+        std::lock_guard<std::mutex> g(g_mu);
+        for (auto& d : g_drives)
+            if (d.letter == letter) { cfg = d; found = true; }
+    }
+    if (!found) {
+        resp["ok"] = false;
+        resp["error"] = "Este elemento no está en una unidad de Servicios Radio Drive.";
+        return resp;
+    }
+    std::string rel = path.substr(2);
+    for (auto& c : rel) if (c == '\\') c = '/';
+    if (rel.empty() || rel[0] != '/') rel = "/" + rel;
+    std::string err;
+    auto prov = makeProvider(cfg, err);
+    if (!prov) { resp["ok"] = false; resp["error"] = err.empty() ? "No se pudo preparar la unidad." : err; return resp; }
+    std::string msg, url;
+    Err e;
+    if (cmd == "sharelink") e = prov->shareLink(rel, url, msg);
+    else {
+        std::string email = req.value("email", "");
+        if (email.find('@') == std::string::npos || email.find_first_of(" \r\n\t") != std::string::npos) { resp["ok"] = false; resp["error"] = "El correo no es válido."; return resp; }
+        e = prov->invite(rel, email, req.value("edit", false), msg);
+    }
+    resp["ok"] = e == Err::Ok;
+    if (e == Err::Ok) resp["url"] = url;
+    else resp["error"] = msg.empty() ? std::string(errText(e)) : msg;
+    return resp;
+}
+
+void serveClient(HANDLE pipe, json (*handler)(const json&)) {
     std::string in;
     char buf[65536];
     for (;;) {
@@ -218,7 +261,7 @@ void serveClient(HANDLE pipe) {
         json resp;
         if (req.is_discarded() || !req.is_object()) { resp["ok"] = false; resp["error"] = "Petición no válida."; }
         else {
-            try { resp = handle(req); }
+            try { resp = handler(req); }
             catch (const std::exception& e) { resp["ok"] = false; resp["error"] = std::string("Error interno: ") + e.what(); }
         }
         std::string out = resp.dump();
@@ -230,15 +273,14 @@ void serveClient(HANDLE pipe) {
     CloseHandle(pipe);
 }
 
-void pipeLoop() {
+void pipeLoop(const wchar_t* name, const wchar_t* sddl, json (*handler)(const json&)) {
     SECURITY_ATTRIBUTES sa;
     sa.nLength = sizeof sa;
     sa.bInheritHandle = FALSE;
     sa.lpSecurityDescriptor = nullptr;
-    // Solo SYSTEM y Administradores.
-    ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:(A;;GA;;;SY)(A;;GA;;;BA)", SDDL_REVISION_1, &sa.lpSecurityDescriptor, nullptr);
+    ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, SDDL_REVISION_1, &sa.lpSecurityDescriptor, nullptr);
     while (!g_stop) {
-        HANDLE p = CreateNamedPipeW(kPipeName, PIPE_ACCESS_DUPLEX, PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+        HANDLE p = CreateNamedPipeW(name, PIPE_ACCESS_DUPLEX, PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
                                     PIPE_UNLIMITED_INSTANCES, 2 * 1024 * 1024, 64 * 1024, 0, &sa);
         if (p == INVALID_HANDLE_VALUE) {
             logLine("No se pudo crear la tubería: " + std::to_string(GetLastError()));
@@ -247,7 +289,7 @@ void pipeLoop() {
         }
         BOOL c = ConnectNamedPipe(p, nullptr) ? TRUE : (GetLastError() == ERROR_PIPE_CONNECTED);
         if (!c || g_stop) { CloseHandle(p); continue; }
-        std::thread(serveClient, p).detach();
+        std::thread(serveClient, p, handler).detach();
     }
     if (sa.lpSecurityDescriptor) LocalFree(sa.lpSecurityDescriptor);
 }
@@ -278,14 +320,19 @@ void runService() {
         if (!loadConfig(g_drives, err)) logLine("Configuración: " + err);
         for (auto& d : g_drives) mountOne(d);
     }
-    std::thread pipe(pipeLoop);
+    // Panel: solo SYSTEM y Administradores. Compartir: además los usuarios interactivos.
+    std::thread pipe(pipeLoop, kPipeName, L"D:(A;;GA;;;SY)(A;;GA;;;BA)", &handle);
+    std::thread pipe2(pipeLoop, kSharePipeName, L"D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;IU)", &handleShare);
     std::thread watcher(watcherLoop);
     WaitForSingleObject(g_stopEvent, INFINITE);
     g_stop = true;
     // despierta la tubería para que salga
     HANDLE c = CreateFileW(kPipeName, GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
     if (c != INVALID_HANDLE_VALUE) CloseHandle(c);
+    HANDLE c2 = CreateFileW(kSharePipeName, GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (c2 != INVALID_HANDLE_VALUE) CloseHandle(c2);
     pipe.join();
+    pipe2.join();
     watcher.join();
     {
         std::lock_guard<std::mutex> g(g_mu);

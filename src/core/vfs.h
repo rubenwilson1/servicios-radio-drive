@@ -48,6 +48,9 @@ public:
     virtual bool test(std::string& message) = 0;
     // Invalida la cache de listados en memoria.
     virtual void invalidate() {}
+    // Compartir (solo nubes con cuenta): enlace público de lectura e invitación por correo.
+    virtual Err shareLink(const std::string&, std::string&, std::string& msg) { msg = "Esta unidad no admite compartir desde Servicios Radio Drive."; return Err::Unsupported; }
+    virtual Err invite(const std::string&, const std::string&, bool, std::string& msg) { msg = "Esta unidad no admite compartir desde Servicios Radio Drive."; return Err::Unsupported; }
 };
 
 // Utilidades de rutas

@@ -7,11 +7,11 @@
 
 namespace srd {
 
-bool ipcCall(const nlohmann::json& req, nlohmann::json& resp, std::string& error, unsigned timeoutMs) {
+bool ipcCall(const nlohmann::json& req, nlohmann::json& resp, std::string& error, unsigned timeoutMs, const wchar_t* pipeName) {
     std::string in = req.dump();
     std::vector<char> out(2 * 1024 * 1024);
     DWORD got = 0;
-    if (!CallNamedPipeW(kPipeName, (LPVOID)in.data(), (DWORD)in.size(), out.data(), (DWORD)out.size(), &got, timeoutMs)) {
+    if (!CallNamedPipeW(pipeName, (LPVOID)in.data(), (DWORD)in.size(), out.data(), (DWORD)out.size(), &got, timeoutMs)) {
         DWORD e = GetLastError();
         if (e == ERROR_FILE_NOT_FOUND) error = "El servicio Servicios Radio Drive no está en marcha.";
         else if (e == ERROR_ACCESS_DENIED) error = "Sin permiso para hablar con el servicio. Abre el panel como administrador.";

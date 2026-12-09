@@ -27,6 +27,7 @@ Name: "spanish"; MessagesFile: "compiler:Languages\Spanish.isl"
 [Files]
 Source: "..\dist\ServiciosRadioDriveService.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\dist\ServiciosRadioDriveAdmin.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\dist\ServiciosRadioDriveShare.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "Dokan_x64.msi"; DestDir: "{tmp}"; Flags: deleteafterinstall
 Source: "..\LICENSE"; DestDir: "{app}"
 
@@ -35,6 +36,20 @@ Name: "desktopicon"; Description: "Crear un icono del panel en el escritorio"
 
 [Dirs]
 Name: "{commonappdata}\ServiciosRadioDrive"; Permissions: system-full admins-full
+
+[Registry]
+Root: HKLM; Subkey: "Software\Classes\*\shell\SRDCopyLink"; ValueType: string; ValueName: ""; ValueData: "Radio Drive: copiar enlace"; Flags: uninsdeletekey
+Root: HKLM; Subkey: "Software\Classes\*\shell\SRDCopyLink"; ValueType: string; ValueName: "MultiSelectModel"; ValueData: "Single"
+Root: HKLM; Subkey: "Software\Classes\*\shell\SRDCopyLink\command"; ValueType: string; ValueName: ""; ValueData: """{app}\ServiciosRadioDriveShare.exe"" --link ""%1"""
+Root: HKLM; Subkey: "Software\Classes\*\shell\SRDInvite"; ValueType: string; ValueName: ""; ValueData: "Radio Drive: invitar a alguien..."; Flags: uninsdeletekey
+Root: HKLM; Subkey: "Software\Classes\*\shell\SRDInvite"; ValueType: string; ValueName: "MultiSelectModel"; ValueData: "Single"
+Root: HKLM; Subkey: "Software\Classes\*\shell\SRDInvite\command"; ValueType: string; ValueName: ""; ValueData: """{app}\ServiciosRadioDriveShare.exe"" --invite ""%1"""
+Root: HKLM; Subkey: "Software\Classes\Directory\shell\SRDCopyLink"; ValueType: string; ValueName: ""; ValueData: "Radio Drive: copiar enlace"; Flags: uninsdeletekey
+Root: HKLM; Subkey: "Software\Classes\Directory\shell\SRDCopyLink"; ValueType: string; ValueName: "MultiSelectModel"; ValueData: "Single"
+Root: HKLM; Subkey: "Software\Classes\Directory\shell\SRDCopyLink\command"; ValueType: string; ValueName: ""; ValueData: """{app}\ServiciosRadioDriveShare.exe"" --link ""%1"""
+Root: HKLM; Subkey: "Software\Classes\Directory\shell\SRDInvite"; ValueType: string; ValueName: ""; ValueData: "Radio Drive: invitar a alguien..."; Flags: uninsdeletekey
+Root: HKLM; Subkey: "Software\Classes\Directory\shell\SRDInvite"; ValueType: string; ValueName: "MultiSelectModel"; ValueData: "Single"
+Root: HKLM; Subkey: "Software\Classes\Directory\shell\SRDInvite\command"; ValueType: string; ValueName: ""; ValueData: """{app}\ServiciosRadioDriveShare.exe"" --invite ""%1"""
 
 [Icons]
 Name: "{group}\Administrar Servicios Radio Drive"; Filename: "{app}\ServiciosRadioDriveAdmin.exe"
