@@ -26,15 +26,14 @@ target_compile_definitions(srd_core PRIVATE SRD_VERSION="${PROJECT_VERSION}")
 add_executable(ServiciosRadioDriveService WIN32
     src/service/service_main.cpp
     src/service/dokan_fs.cpp
-    src/service/service.exe.manifest
 )
 target_link_libraries(ServiciosRadioDriveService PRIVATE srd_core advapi32 shell32 ${DOKAN_LIB})
 target_include_directories(ServiciosRadioDriveService PRIVATE ${DOKAN_INCLUDE})
 
 add_executable(ServiciosRadioDriveAdmin WIN32
     src/admin/admin_main.cpp
-    src/admin/admin.exe.manifest
 )
+target_link_options(ServiciosRadioDriveAdmin PRIVATE "/MANIFESTUAC:level='requireAdministrator' uiAccess='false'")
 target_link_libraries(ServiciosRadioDriveAdmin PRIVATE srd_core wx::core wx::base advapi32 shell32)
 target_compile_definitions(ServiciosRadioDriveAdmin PRIVATE SRD_VERSION="${PROJECT_VERSION}")
 

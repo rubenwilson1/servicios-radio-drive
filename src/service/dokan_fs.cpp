@@ -2,11 +2,9 @@
 // Sin cache en disco: los ficheros que se escriben se arman en memoria (límite configurable)
 // y se suben al cerrarlos.
 // Copyright (c) 2026 Servicios de Radio. Todos los derechos reservados.
-#ifndef WIN32_NO_STATUS
-#define WIN32_NO_STATUS
-#endif
 #include <windows.h>
-#undef WIN32_NO_STATUS
+// Algunos SDK no declaran NTSTATUS en este contexto; una redeclaracion identica es legal.
+typedef LONG NTSTATUS;
 #include <ntstatus.h>
 #include <winbase.h>
 
