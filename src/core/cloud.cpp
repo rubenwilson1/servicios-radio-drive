@@ -17,15 +17,10 @@
 
 #include "config.h"
 
-#ifndef SRD_DROPBOX_APPKEY
-#define SRD_DROPBOX_APPKEY ""
-#endif
-#ifndef SRD_GOOGLE_CLIENT_ID
-#define SRD_GOOGLE_CLIENT_ID ""
-#endif
-#ifndef SRD_GOOGLE_CLIENT_SECRET
-#define SRD_GOOGLE_CLIENT_SECRET ""
-#endif
+#include "keys.h"
+#define SRD_DROPBOX_APPKEY (srd_keys::dropboxKey())
+#define SRD_GOOGLE_CLIENT_ID (srd_keys::googleId())
+#define SRD_GOOGLE_CLIENT_SECRET (srd_keys::googleSecret())
 
 using nlohmann::json;
 
