@@ -1,8 +1,7 @@
 # Servicios Radio Drive
 
 Monta nubes como unidades de disco de Windows, disponibles desde que arranca el
-equipo. En esta primera versión: FTP/FTPS, SFTP y WebDAV (más adelante:
-Dropbox, Google Drive y Mega).
+equipo. Nubes admitidas: FTP/FTPS, SFTP, WebDAV, Dropbox y Google Drive.
 
 - Se ejecuta como servicio de Windows: las unidades se montan solas al
   arrancar, sin abrir ningún programa.
