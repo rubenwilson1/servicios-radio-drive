@@ -639,11 +639,51 @@ public:
         if (e != Err::Ok) return e;
         if (!dir.entry.isDir) return Err::NotFound;
         out.clear();
+        if (dir.id == "@v") {
+            const char* names[] = {"Mi unidad", "Compartido conmigo", "Unidades compartidas"};
+            for (const char* nm : names) {
+                Node n;
+                n.entry.name = nm;
+                n.entry.isDir = true;
+                n.id = std::string(nm) == "Mi unidad" ? myRootId() : (std::string(nm) == "Compartido conmigo" ? "@s" : "@d");
+                n.t = Clock::now();
+                out.push_back(n.entry);
+                rememberId(joinPath(p, nm), n);
+            }
+            storeDir(p, out);
+            return Err::Ok;
+        }
+        if (dir.id == "@d") {
+            std::string tok;
+            do {
+                std::string url = std::string(kApi) + "drives?pageSize=100&fields=" + urlEnc("nextPageToken,drives(id,name)");
+                if (!tok.empty()) url += "&pageToken=" + urlEnc(tok);
+                Req r;
+                r.url = url;
+                Resp resp = api(r);
+                if (resp.code != 200) return mapGoogle(resp);
+                json d = json::parse(resp.body, nullptr, false);
+                if (!d.is_object()) return Err::IO;
+                for (auto& f : d["drives"]) {
+                    Node n;
+                    n.id = f.value("id", "");
+                    n.entry.name = f.value("name", "");
+                    n.entry.isDir = true;
+                    n.t = Clock::now();
+                    out.push_back(n.entry);
+                    rememberId(joinPath(p, n.entry.name), n);
+                }
+                tok = d.value("nextPageToken", "");
+            } while (!tok.empty());
+            storeDir(p, out);
+            return Err::Ok;
+        }
         std::string pageToken;
         do {
-            std::string url = std::string(kApi) + "files?q=" + urlEnc("'" + dir.id + "' in parents and trashed=false") +
+            std::string q = dir.id == "@s" ? std::string("sharedWithMe=true and trashed=false") : "'" + dir.id + "' in parents and trashed=false";
+            std::string url = std::string(kApi) + "files?q=" + urlEnc(q) +
                               "&fields=" + urlEnc("nextPageToken,files(id,name,mimeType,size,modifiedTime)") +
-                              "&pageSize=1000&supportsAllDrives=true&includeItemsFromAllDrives=true";
+                              "&pageSize=1000&supportsAllDrives=true&includeItemsFromAllDrives=true&corpora=allDrives";
             if (!pageToken.empty()) url += "&pageToken=" + urlEnc(pageToken);
             Req r;
             r.url = url;
@@ -671,6 +711,7 @@ public:
         Node existing, parent;
         Err pe = resolve(parentPath(p), parent);
         if (pe != Err::Ok) return pe;
+        if (parent.id[0] == '@') return Err::Denied;
         bool exists = resolve(p, existing) == Err::Ok;
         if (exists && existing.entry.isDir) return Err::Exists;
         Err e;
@@ -720,6 +761,7 @@ public:
         Err e = resolve(parentPath(p), parent);
         if (e != Err::Ok) return e;
         if (resolve(p, ex) == Err::Ok) return Err::Exists;
+        if (parent.id[0] == '@') return Err::Denied;
         json m = {{"name", baseName(p)}, {"mimeType", kFolderMime}, {"parents", json::array({parent.id})}};
         std::string body = m.dump();
         Req r = jsonReq("POST", std::string(kApi) + "files?supportsAllDrives=true", m);
@@ -736,6 +778,7 @@ public:
         Node n;
         Err e = resolve(p, n);
         if (e != Err::Ok) return e;
+        if (n.id[0] == '@') return Err::Denied;
         e = trash(n.id);
         forget(p);
         touch(p);
@@ -747,6 +790,7 @@ public:
         Node n;
         Err e = resolve(p, n);
         if (e != Err::Ok) return e;
+        if (n.id[0] == '@') return Err::Denied;
         invalidate();
         std::vector<FileEntry> items;
         if (list(p, items) == Err::Ok && !items.empty()) return Err::NotEmpty;
@@ -765,6 +809,7 @@ public:
         if (e != Err::Ok) return e;
         e = resolve(parentPath(a), srcParent);
         if (e != Err::Ok) return e;
+        if (src.id[0] == '@' || dstParent.id[0] == '@' || srcParent.id[0] == '@') return Err::Denied;
         if (resolve(b, dst) == Err::Ok && dst.id != src.id) {
             if (dst.entry.isDir) return Err::Exists;
             trash(dst.id);  // reemplazo, como en Windows
@@ -843,6 +888,12 @@ protected:
 
     // Convierte una ruta (relativa a la carpeta remota inicial) en el id de Google.
     Err resolve(const std::string& p, Node& out) {
+        if (p == "/" && root_ == "/") {
+            out = Node();
+            out.id = "@v";
+            out.entry.isDir = true;
+            return Err::Ok;
+        }
         if (p == "/") {
             Node r;
             Err e = rootNode(r);
@@ -899,9 +950,60 @@ protected:
         return Err::Ok;
     }
 
+    std::string myRootId() {
+        {
+            std::lock_guard<std::mutex> g(mu_);
+            if (!myRoot_.empty()) return myRoot_;
+        }
+        Req r;
+        r.url = std::string(kApi) + "files/root?fields=id";
+        Resp resp = api(r);
+        std::string id = "root";
+        if (resp.code == 200) { json d = json::parse(resp.body, nullptr, false); if (d.is_object()) id = d.value("id", "root"); }
+        std::lock_guard<std::mutex> g(mu_);
+        myRoot_ = id;
+        return id;
+    }
+
     Err findChild(const std::string& parentId, const std::string& name, Node& out) {
-        std::string url = std::string(kApi) + "files?q=" + urlEnc("'" + esc(parentId) + "' in parents and name='" + esc(name) + "' and trashed=false") +
-                          "&fields=" + urlEnc("files(id,name,mimeType,size,modifiedTime)") + "&pageSize=10&supportsAllDrives=true&includeItemsFromAllDrives=true";
+        if (parentId == "@v") {
+            out = Node();
+            out.entry.isDir = true;
+            out.entry.name = name;
+            out.t = Clock::now();
+            if (name == "Mi unidad") out.id = myRootId();
+            else if (name == "Compartido conmigo") out.id = "@s";
+            else if (name == "Unidades compartidas") out.id = "@d";
+            else return Err::NotFound;
+            return Err::Ok;
+        }
+        if (parentId == "@d") {
+            std::string tok;
+            do {
+                std::string url = std::string(kApi) + "drives?pageSize=100&fields=" + urlEnc("nextPageToken,drives(id,name)");
+                if (!tok.empty()) url += "&pageToken=" + urlEnc(tok);
+                Req r;
+                r.url = url;
+                Resp resp = api(r);
+                if (resp.code != 200) return mapGoogle(resp);
+                json d = json::parse(resp.body, nullptr, false);
+                if (!d.is_object()) return Err::IO;
+                for (auto& f : d["drives"])
+                    if (f.value("name", "") == name) {
+                        out = Node();
+                        out.id = f.value("id", "");
+                        out.entry.name = name;
+                        out.entry.isDir = true;
+                        out.t = Clock::now();
+                        return Err::Ok;
+                    }
+                tok = d.value("nextPageToken", "");
+            } while (!tok.empty());
+            return Err::NotFound;
+        }
+        std::string cond = parentId == "@s" ? std::string("sharedWithMe=true") : "'" + esc(parentId) + "' in parents";
+        std::string url = std::string(kApi) + "files?q=" + urlEnc(cond + " and name='" + esc(name) + "' and trashed=false") +
+                          "&fields=" + urlEnc("files(id,name,mimeType,size,modifiedTime)") + "&pageSize=10&supportsAllDrives=true&includeItemsFromAllDrives=true&corpora=allDrives";
         Req r;
         r.url = url;
         Resp resp = api(r);
@@ -977,6 +1079,7 @@ protected:
 
     std::map<std::string, Node> ids_;
     std::string rootId_;
+    std::string myRoot_;
 };
 
 // ---------------------------------------------------------------- OAuth (panel)

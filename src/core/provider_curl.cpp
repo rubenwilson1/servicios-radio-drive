@@ -192,10 +192,16 @@ public:
             std::string text;
             if (proto_ == Proto::Ftp) {
                 e = ftpList(p, true, text);
-                if (e != Err::Ok && e != Err::NotFound && e != Err::Auth && e != Err::Offline) { text.clear(); e = ftpList(p, false, text); items = parseLongList(text, nowUnix()); }
-                else if (e == Err::Ok) {
+                if (e == Err::Ok) {
                     items = parseMlsd(text);
                     if (items.empty() && !text.empty()) items = parseLongList(text, nowUnix());
+                }
+                if (e != Err::Ok && e != Err::Auth && e != Err::Offline) {
+                    // Muchos servidores no entienden MLSD y responden con un error que parece "no existe": se prueba LIST.
+                    std::string t2;
+                    Err e2 = ftpList(p, false, t2);
+                    if (e2 == Err::Ok) { e = Err::Ok; items = parseLongList(t2, nowUnix()); }
+                    else if (e2 != Err::NotFound) e = e2;
                 }
             } else {
                 e = sftpList(p, text);
@@ -402,7 +408,7 @@ private:
         std::string full = absPath(p);
         if (proto_ == Proto::Ftp) {
             std::string rel = full.size() > 1 ? full.substr(1) : std::string();
-            return std::string(cfg_.tls ? "ftps://" : "ftp://") + hostPart() + "/" + urlEncodePath(rel);
+            return std::string(cfg_.tls && cfg_.port == 990 ? "ftps://" : "ftp://") + hostPart() + "/" + urlEncodePath(rel);
         }
         return std::string("sftp://") + hostPart() + urlEncodePath(full);
     }
@@ -444,7 +450,7 @@ private:
                 curl_easy_setopt(h, CURLOPT_USE_SSL, (long)CURLUSESSL_ALL);
                 curl_easy_setopt(h, CURLOPT_SSL_VERIFYPEER, cfg_.verifyCert ? 1L : 0L);
                 curl_easy_setopt(h, CURLOPT_SSL_VERIFYHOST, cfg_.verifyCert ? 2L : 0L);
-                curl_easy_setopt(h, CURLOPT_SSL_OPTIONS, (long)CURLSSLOPT_REVOKE_BEST_EFFORT);
+                curl_easy_setopt(h, CURLOPT_SSL_OPTIONS, (long)(CURLSSLOPT_REVOKE_BEST_EFFORT | CURLSSLOPT_NATIVE_CA));
             }
         } else if (proto_ == Proto::Sftp) {
             if (!cfg_.sshKeyFile.empty()) {
@@ -463,7 +469,7 @@ private:
             curl_easy_setopt(h, CURLOPT_FOLLOWLOCATION, 1L);
             curl_easy_setopt(h, CURLOPT_SSL_VERIFYPEER, cfg_.verifyCert ? 1L : 0L);
             curl_easy_setopt(h, CURLOPT_SSL_VERIFYHOST, cfg_.verifyCert ? 2L : 0L);
-            curl_easy_setopt(h, CURLOPT_SSL_OPTIONS, (long)CURLSSLOPT_REVOKE_BEST_EFFORT);
+            curl_easy_setopt(h, CURLOPT_SSL_OPTIONS, (long)(CURLSSLOPT_REVOKE_BEST_EFFORT | CURLSSLOPT_NATIVE_CA));
             curl_easy_setopt(h, CURLOPT_USERAGENT, "ServiciosRadioDrive");
         }
         return h;
