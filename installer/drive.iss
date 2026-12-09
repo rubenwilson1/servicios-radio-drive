@@ -1,5 +1,7 @@
 ; Instalador de Servicios Radio Drive (Inno Setup 6)
+#ifndef AppVersion
 #define AppVersion "0.1.0"
+#endif
 
 [Setup]
 AppId=ServiciosRadioDrive
@@ -42,6 +44,7 @@ Filename: "{sys}\sc.exe"; Parameters: "failure ServiciosRadioDrive reset= 60 act
 Filename: "{sys}\icacls.exe"; Parameters: """{commonappdata}\ServiciosRadioDrive"" /inheritance:r /grant:r ""SYSTEM:(OI)(CI)F"" ""Administradores:(OI)(CI)F"""; Flags: runhidden waituntilterminated
 Filename: "{sys}\sc.exe"; Parameters: "start ServiciosRadioDrive"; Flags: runhidden waituntilterminated
 Filename: "{app}\ServiciosRadioDriveAdmin.exe"; Description: "Abrir el panel para conectar la primera nube"; Flags: postinstall skipifsilent nowait
+Filename: "{app}\ServiciosRadioDriveAdmin.exe"; Flags: nowait runasoriginaluser; Check: WizardSilent
 
 [UninstallRun]
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -NonInteractive -Command ""$s = Get-Service ServiciosRadioDrive -ErrorAction SilentlyContinue; if ($s) {{ Stop-Service -Name ServiciosRadioDrive -Force -ErrorAction Stop; $s.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30)) }}"""; Flags: runhidden waituntilterminated

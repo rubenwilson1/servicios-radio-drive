@@ -5,12 +5,19 @@
 #include <wx/filedlg.h>
 #include <wx/listctrl.h>
 #include <wx/spinctrl.h>
+#include <wx/progdlg.h>
+
+#include <curl/curl.h>
+#include <thread>
 
 #include <windows.h>
 
 #include "../core/config.h"
 #include "../core/ipc.h"
 
+#ifndef SRD_BUILD
+#define SRD_BUILD 0
+#endif
 #ifndef SRD_VERSION
 #define SRD_VERSION "0.0.0"
 #endif
@@ -49,6 +56,103 @@ static bool call(const json& req, json& resp, wxWindow* parent, bool allowStart 
     }
     wxMessageBox(U(err), "Servicios Radio Drive", wxOK | wxICON_ERROR, parent);
     return false;
+}
+
+
+// ---------------------------------------------------------------- Actualizador
+struct UpdateInfo {
+    bool ok = false;
+    int build = 0;
+    std::string url, error;
+    long long size = 0;
+};
+static size_t strCb(char* p, size_t s, size_t n, void* u) { ((std::string*)u)->append(p, s * n); return s * n; }
+static size_t fileCb(char* p, size_t s, size_t n, void* u) { return fwrite(p, s, n, (FILE*)u); }
+
+static UpdateInfo checkUpdate() {
+    UpdateInfo r;
+    CURL* h = curl_easy_init();
+    if (!h) { r.error = "No se pudo iniciar la conexión."; return r; }
+    std::string body;
+    struct curl_slist* hs = curl_slist_append(nullptr, "Accept: application/vnd.github+json");
+    curl_easy_setopt(h, CURLOPT_URL, "https://api.github.com/repos/rubenwilson1/servicios-radio-drive/releases?per_page=20");
+    curl_easy_setopt(h, CURLOPT_USERAGENT, "ServiciosRadioDrive");
+    curl_easy_setopt(h, CURLOPT_HTTPHEADER, hs);
+    curl_easy_setopt(h, CURLOPT_FOLLOWLOCATION, 1L);
+    curl_easy_setopt(h, CURLOPT_TIMEOUT, 25L);
+    curl_easy_setopt(h, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(h, CURLOPT_WRITEFUNCTION, strCb);
+    curl_easy_setopt(h, CURLOPT_WRITEDATA, &body);
+    CURLcode rc = curl_easy_perform(h);
+    long http = 0;
+    curl_easy_getinfo(h, CURLINFO_RESPONSE_CODE, &http);
+    curl_slist_free_all(hs);
+    curl_easy_cleanup(h);
+    if (rc != CURLE_OK || http != 200) { r.error = "No se pudo consultar si hay versiones nuevas."; return r; }
+    json j = json::parse(body, nullptr, false);
+    if (!j.is_array()) { r.error = "Respuesta no válida del servidor de actualizaciones."; return r; }
+    for (auto& rel : j) {
+        int b = -1;
+        std::string tag = rel.value("tag_name", "");
+        if (sscanf(tag.c_str(), "v0.1.%d-dev", &b) != 1 || b < 0) continue;
+        if (!rel.contains("assets")) continue;
+        for (auto& a : rel["assets"]) {
+            if (a.value("name", "") == "ServiciosRadioDrive-Setup.exe" && b > r.build) {
+                r.build = b;
+                r.url = a.value("browser_download_url", "");
+                r.size = a.value("size", 0LL);
+            }
+        }
+    }
+    r.ok = true;
+    return r;
+}
+
+static int progressCb(void* u, curl_off_t total, curl_off_t now, curl_off_t, curl_off_t) {
+    auto* d = (wxProgressDialog*)u;
+    int pct = total > 0 ? (int)(now * 100 / total) : 0;
+    return d->Update(pct, wxString::Format(U8("Descargando la actualización: %d %%"), pct)) ? 0 : 1;
+}
+
+// Descarga el instalador y lo lanza en modo silencioso. Devuelve true si el panel debe cerrarse.
+static bool downloadAndInstall(const UpdateInfo& u, wxWindow* parent) {
+    wchar_t tmp[MAX_PATH];
+    GetTempPathW(MAX_PATH, tmp);
+    std::wstring path = std::wstring(tmp) + L"ServiciosRadioDrive-Setup-" + std::to_wstring(u.build) + L".exe";
+    FILE* f = _wfopen(path.c_str(), L"wb");
+    if (!f) { wxMessageBox(U8("No se pudo crear el archivo temporal."), "Actualización", wxOK | wxICON_ERROR, parent); return false; }
+    wxProgressDialog dlg(U8("Actualización"), U8("Descargando la actualización: 0 %"), 100, parent, wxPD_APP_MODAL | wxPD_CAN_ABORT | wxPD_AUTO_HIDE);
+    CURL* h = curl_easy_init();
+    curl_easy_setopt(h, CURLOPT_URL, u.url.c_str());
+    curl_easy_setopt(h, CURLOPT_USERAGENT, "ServiciosRadioDrive");
+    curl_easy_setopt(h, CURLOPT_FOLLOWLOCATION, 1L);
+    curl_easy_setopt(h, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(h, CURLOPT_LOW_SPEED_LIMIT, 1L);
+    curl_easy_setopt(h, CURLOPT_LOW_SPEED_TIME, 60L);
+    curl_easy_setopt(h, CURLOPT_WRITEFUNCTION, fileCb);
+    curl_easy_setopt(h, CURLOPT_WRITEDATA, f);
+    curl_easy_setopt(h, CURLOPT_NOPROGRESS, 0L);
+    curl_easy_setopt(h, CURLOPT_XFERINFOFUNCTION, progressCb);
+    curl_easy_setopt(h, CURLOPT_XFERINFODATA, &dlg);
+    CURLcode rc = curl_easy_perform(h);
+    long http = 0;
+    curl_easy_getinfo(h, CURLINFO_RESPONSE_CODE, &http);
+    curl_off_t got = 0;
+    curl_easy_getinfo(h, CURLINFO_SIZE_DOWNLOAD_T, &got);
+    curl_easy_cleanup(h);
+    fclose(f);
+    if (rc != CURLE_OK || http != 200 || (u.size > 0 && got != u.size)) {
+        _wremove(path.c_str());
+        wxMessageBox(U8("La descarga no se completó. No se ha cambiado nada."), "Actualización", wxOK | wxICON_ERROR, parent);
+        return false;
+    }
+    dlg.Hide();
+    HINSTANCE r = ShellExecuteW(nullptr, L"open", path.c_str(), L"/SILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS", nullptr, SW_SHOWNORMAL);
+    if ((INT_PTR)r <= 32) {
+        wxMessageBox(U8("No se pudo iniciar el instalador."), "Actualización", wxOK | wxICON_ERROR, parent);
+        return false;
+    }
+    return true;
 }
 
 // ---------------------------------------------------------------- Dialogo de unidad
@@ -227,6 +331,7 @@ public:
         btnDel_ = add("E&liminar", &MainFrame::OnDelete);
         btnRemount_ = add("&Reconectar", &MainFrame::OnRemount);
         add("Actuali&zar lista", &MainFrame::OnRefresh);
+        add("&Buscar actualizaciones", &MainFrame::OnUpdate);
         row->AddStretchSpacer();
         auto* close = new wxButton(panel, wxID_CLOSE, "&Cerrar");
         row->Add(close);
@@ -242,7 +347,11 @@ public:
         });
         Bind(wxEVT_CLOSE_WINDOW, [this](wxCloseEvent&) { Destroy(); });  // cerrar el panel no toca las unidades
         Centre();
-        CallAfter([this] { Reload(); list_->SetFocus(); });
+        wxAcceleratorEntry acc[1];
+        acc[0].Set(wxACCEL_CTRL | wxACCEL_ALT, (int)'U', idUpdate_);
+        SetAcceleratorTable(wxAcceleratorTable(1, acc));
+        Bind(wxEVT_MENU, [this](wxCommandEvent&) { CheckUpdates(true); }, idUpdate_);
+        CallAfter([this] { Reload(); list_->SetFocus(); CheckUpdates(false); });
     }
 
 private:
@@ -351,7 +460,35 @@ private:
         }
     }
     void OnRefresh(wxCommandEvent&) { Reload(); }
+    void OnUpdate(wxCommandEvent&) { CheckUpdates(true); }
 
+    // manual = true: avisa también si no hay nada nuevo o si falla. manual = false: solo avisa si hay versión nueva.
+    void CheckUpdates(bool manual) {
+        if (checking_) return;
+        checking_ = true;
+        if (manual) SetStatusText(U8("Buscando actualizaciones..."));
+        std::thread([this, manual] {
+            UpdateInfo u = checkUpdate();
+            CallAfter([this, u, manual] {
+                checking_ = false;
+                if (manual) SetStatusText(wxEmptyString);
+                if (!u.ok) {
+                    if (manual) wxMessageBox(U8(u.error), U8("Actualización"), wxOK | wxICON_ERROR, this);
+                    return;
+                }
+                if (u.build <= SRD_BUILD || u.url.empty()) {
+                    if (manual) wxMessageBox(U8("Ya tienes la última versión."), U8("Actualización"), wxOK | wxICON_INFORMATION, this);
+                    return;
+                }
+                wxString m = wxString::Format(U8("Hay una versión nueva (compilación %d; tienes la %d). ¿Descargarla e instalarla ahora? Las unidades se desconectarán unos segundos mientras se reinicia el servicio."), u.build, (int)SRD_BUILD);
+                if (wxMessageBox(m, U8("Actualización"), wxYES_NO | wxICON_QUESTION, this) != wxYES) return;
+                if (downloadAndInstall(u, this)) Destroy();
+            });
+        }).detach();
+    }
+
+    bool checking_ = false;
+    const int idUpdate_ = wxWindow::NewControlId();
     wxListCtrl* list_;
     wxButton *btnEdit_, *btnDel_, *btnRemount_;
     json types_;

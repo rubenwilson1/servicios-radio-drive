@@ -8,6 +8,11 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 add_compile_definitions(UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
 add_compile_options(/utf-8 /W3 /EHsc)
 
+if(NOT DEFINED SRD_BUILD)
+    set(SRD_BUILD 0)
+endif()
+set(SRD_FULL_VERSION "${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}.${SRD_BUILD}")
+
 find_package(CURL CONFIG REQUIRED)
 find_package(wxWidgets CONFIG REQUIRED)
 
@@ -21,7 +26,7 @@ add_library(srd_core STATIC
 target_include_directories(srd_core PUBLIC src third_party)
 target_link_libraries(srd_core PUBLIC CURL::libcurl)
 target_link_libraries(srd_core PRIVATE crypt32)
-target_compile_definitions(srd_core PRIVATE SRD_VERSION="${PROJECT_VERSION}")
+target_compile_definitions(srd_core PRIVATE SRD_VERSION="${SRD_FULL_VERSION}" SRD_BUILD=${SRD_BUILD})
 
 add_executable(ServiciosRadioDriveService
     src/service/service_main.cpp
@@ -35,7 +40,7 @@ add_executable(ServiciosRadioDriveAdmin WIN32
 )
 target_link_options(ServiciosRadioDriveAdmin PRIVATE "/MANIFESTUAC:level='requireAdministrator' uiAccess='false'")
 target_link_libraries(ServiciosRadioDriveAdmin PRIVATE srd_core wx::core wx::base advapi32 shell32)
-target_compile_definitions(ServiciosRadioDriveAdmin PRIVATE SRD_VERSION="${PROJECT_VERSION}")
+target_compile_definitions(ServiciosRadioDriveAdmin PRIVATE SRD_VERSION="${SRD_FULL_VERSION}" SRD_BUILD=${SRD_BUILD})
 
 add_executable(srd_selftest tests/selftest.cpp src/core/vfs.cpp src/core/parse.cpp src/core/config.cpp src/core/provider_curl.cpp)
 target_include_directories(srd_selftest PRIVATE src third_party)
