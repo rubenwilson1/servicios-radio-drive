@@ -13,6 +13,7 @@
 
 #include "parse.h"
 #include "provider.h"
+#include "cloud.h"
 
 namespace srd {
 
@@ -753,6 +754,8 @@ std::vector<std::pair<std::string, std::string>> supportedTypes() {
         {"ftp", "FTP / FTPS"},
         {"sftp", "SFTP (SSH)"},
         {"webdav", "WebDAV"},
+        {"dropbox", "Dropbox"},
+        {"gdrive", "Google Drive"},
     };
 }
 
@@ -762,6 +765,7 @@ std::unique_ptr<Provider> makeProvider(const DriveConfig& cfg, std::string& erro
     if (cfg.type == "ftp") return std::unique_ptr<Provider>(new CurlProvider(cfg, Proto::Ftp));
     if (cfg.type == "sftp") return std::unique_ptr<Provider>(new CurlProvider(cfg, Proto::Sftp));
     if (cfg.type == "webdav") return std::unique_ptr<Provider>(new CurlProvider(cfg, Proto::Dav));
+    if (auto c = makeCloudProvider(cfg, error)) return c;
     error = "Tipo de unidad no admitido todavia: " + cfg.type;
     return nullptr;
 }

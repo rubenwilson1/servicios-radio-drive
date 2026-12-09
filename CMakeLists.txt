@@ -21,6 +21,7 @@ add_library(srd_core STATIC
     src/core/parse.cpp
     src/core/config.cpp
     src/core/provider_curl.cpp
+    src/core/cloud.cpp
     src/core/ipc_client.cpp
 )
 target_include_directories(srd_core PUBLIC src third_party)
@@ -39,9 +40,9 @@ add_executable(ServiciosRadioDriveAdmin WIN32
     src/admin/admin_main.cpp
 )
 target_link_options(ServiciosRadioDriveAdmin PRIVATE "/MANIFESTUAC:level='requireAdministrator' uiAccess='false'")
-target_link_libraries(ServiciosRadioDriveAdmin PRIVATE srd_core wx::core wx::base advapi32 shell32)
+target_link_libraries(ServiciosRadioDriveAdmin PRIVATE srd_core wx::core wx::base advapi32 shell32 ws2_32)
 target_compile_definitions(ServiciosRadioDriveAdmin PRIVATE SRD_VERSION="${SRD_FULL_VERSION}" SRD_BUILD=${SRD_BUILD})
 
-add_executable(srd_selftest tests/selftest.cpp src/core/vfs.cpp src/core/parse.cpp src/core/config.cpp src/core/provider_curl.cpp)
+add_executable(srd_selftest tests/selftest.cpp src/core/vfs.cpp src/core/parse.cpp src/core/config.cpp src/core/provider_curl.cpp src/core/cloud.cpp)
 target_include_directories(srd_selftest PRIVATE src third_party)
 target_link_libraries(srd_selftest PRIVATE CURL::libcurl crypt32)

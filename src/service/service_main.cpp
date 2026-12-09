@@ -102,7 +102,8 @@ std::string validate(const DriveConfig& d, const std::string& selfId) {
     bool typeOk = false;
     for (auto& t : supportedTypes()) typeOk |= t.first == d.type;
     if (!typeOk) return "Tipo de unidad no admitido.";
-    if (d.host.empty()) return "Falta el servidor o la dirección.";
+    bool cloudType = d.type == "dropbox" || d.type == "gdrive";
+    if (d.host.empty() && !cloudType) return "Falta el servidor o la dirección.";
     if (d.letter.size() != 1 || d.letter[0] < 'A' || d.letter[0] > 'Z') return "Elige una letra de unidad (de la A a la Z).";
     if (d.letter == "A" || d.letter == "B" || d.letter == "C") return "Esa letra está reservada por Windows. Elige otra.";
     for (auto& o : g_drives) {

@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "../src/core/cloud.h"
 #include "../src/core/config.h"
 #include "../src/core/parse.h"
 #include "../src/core/provider.h"
@@ -34,6 +35,16 @@ static void testPaths() {
     CHECK(joinPath("/", "x") == "/x");
     CHECK(joinPath("/a", "x y") == "/a/x y");
     CHECK(wideToUtf8(utf8ToWide("a\xC3\xB1o/é")) == "a\xC3\xB1o/\xC3\xA9");
+}
+
+static void testPkce() {
+    CHECK(base64UrlEncode(sha256Raw("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk")) == "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM");
+    std::string h = sha256Raw("abc");
+    CHECK(h.size() == 32 && (unsigned char)h[0] == 0xba && (unsigned char)h[1] == 0x78 && (unsigned char)h[31] == 0xad);
+    auto s = dropboxAuthStart("miclave");
+    CHECK(s.url.find("client_id=miclave") != std::string::npos && s.url.find("code_challenge=") != std::string::npos && s.verifier.size() == 64);
+    auto g = googleAuthStart("abc:def", 5000);
+    CHECK(g.url.find("client_id=abc&") != std::string::npos && g.redirect == "http://127.0.0.1:5000");
 }
 
 static void testMlsd() {
@@ -187,6 +198,7 @@ static void testProvider(const DriveConfig& d, const char* what) {
 
 int main(int argc, char** argv) {
     testPaths();
+    testPkce();
     testMlsd();
     testLongList();
     testPropfind();

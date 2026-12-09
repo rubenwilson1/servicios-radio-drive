@@ -10,9 +10,12 @@
 #include <curl/curl.h>
 #include <thread>
 
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #include <windows.h>
 #include <shellapi.h>
 
+#include "../core/cloud.h"
 #include "../core/config.h"
 #include "../core/ipc.h"
 
@@ -156,6 +159,67 @@ static bool downloadAndInstall(const UpdateInfo& u, wxWindow* parent) {
     return true;
 }
 
+
+// ---------------------------------------------------------------- Inicio de sesión OAuth
+static std::string urlDec(const std::string& s) {
+    std::string o;
+    for (size_t i = 0; i < s.size(); i++) {
+        if (s[i] == '%' && i + 2 < s.size()) { o.push_back((char)strtol(s.substr(i + 1, 2).c_str(), nullptr, 16)); i += 2; }
+        else if (s[i] == '+') o.push_back(' ');
+        else o.push_back(s[i]);
+    }
+    return o;
+}
+
+// Escucha en 127.0.0.1 un puerto libre para recibir la redirección de Google.
+struct Loopback {
+    SOCKET sock = INVALID_SOCKET;
+    int port = 0;
+    bool open() {
+        WSADATA w;
+        WSAStartup(MAKEWORD(2, 2), &w);
+        sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        if (sock == INVALID_SOCKET) return false;
+        sockaddr_in a = {};
+        a.sin_family = AF_INET;
+        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        a.sin_port = 0;
+        if (bind(sock, (sockaddr*)&a, sizeof a) != 0 || listen(sock, 1) != 0) return false;
+        int len = sizeof a;
+        getsockname(sock, (sockaddr*)&a, &len);
+        port = ntohs(a.sin_port);
+        return true;
+    }
+    // Espera hasta timeoutSec segundos; devuelve el parámetro "code" o vacío.
+    std::string waitCode(int timeoutSec, bool& denied) {
+        denied = false;
+        fd_set fds;
+        FD_ZERO(&fds);
+        FD_SET(sock, &fds);
+        timeval tv = {timeoutSec, 0};
+        if (select(0, &fds, nullptr, nullptr, &tv) <= 0) return std::string();
+        SOCKET c = accept(sock, nullptr, nullptr);
+        if (c == INVALID_SOCKET) return std::string();
+        char buf[4096];
+        int n = recv(c, buf, sizeof buf - 1, 0);
+        std::string req = n > 0 ? std::string(buf, n) : std::string();
+        std::string code;
+        size_t p = req.find("code=");
+        if (p != std::string::npos) {
+            size_t e = req.find_first_of("& \r\n", p);
+            code = urlDec(req.substr(p + 5, e == std::string::npos ? std::string::npos : e - p - 5));
+        } else if (req.find("error=") != std::string::npos) denied = true;
+        std::string html = "<html><head><meta charset=\"utf-8\"><title>Servicios Radio Drive</title></head><body><h1>";
+        html += code.empty() ? "No se pudo conectar" : "Cuenta conectada";
+        html += "</h1><p>Ya puedes cerrar esta pestaña y volver a Servicios Radio Drive.</p></body></html>";
+        std::string resp = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: " + std::to_string(html.size()) + "\r\nConnection: close\r\n\r\n" + html;
+        send(c, resp.data(), (int)resp.size(), 0);
+        closesocket(c);
+        return code;
+    }
+    ~Loopback() { if (sock != INVALID_SOCKET) closesocket(sock); }
+};
+
 // ---------------------------------------------------------------- Dialogo de unidad
 class DriveDialog : public wxDialog {
 public:
@@ -194,6 +258,7 @@ public:
         for (wxUniChar c : freeLetters) letter_->Append(wxString(c));
         tls_ = mk("Usar FTP &seguro (FTPS):", [&] { auto* c = new wxCheckBox(this, wxID_ANY, "Activado"); c->SetValue(d ? d->tls : false); return c; });
         verify_ = mk("&Validar el certificado del servidor:", [&] { auto* c = new wxCheckBox(this, wxID_ANY, "Activado"); c->SetValue(d ? d->verifyCert : true); return c; });
+        connect_ = mk("&Conexión de la cuenta:", [&] { return new wxButton(this, wxID_ANY, "Conectar"); });
         key_ = mk("Archivo de clave &privada SSH (opcional, solo SFTP):", [&] { return new wxTextCtrl(this, wxID_ANY, d ? U(d->sshKeyFile) : wxString()); });
         fp_ = mk("&Huella SHA256 del servidor SSH (opcional, solo SFTP):", [&] { return new wxTextCtrl(this, wxID_ANY, d ? U(d->sshFingerprint) : wxString()); });
         rc_ = mk("Memoria para &lectura anticipada, en MB (0 = ninguna):", [&] { return new wxSpinCtrl(this, wxID_ANY, wxEmptyString, wxDefaultPosition, wxDefaultSize, wxSP_ARROW_KEYS, 0, 1024, d ? d->readCacheMB : 32); });
@@ -228,6 +293,7 @@ public:
         type_->Bind(wxEVT_CHOICE, [this](wxCommandEvent&) { UpdateFields(); });
         UpdateFields();
         SetMinSize(wxSize(560, -1));
+        connect_->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { OnConnect(); });
         test->Bind(wxEVT_BUTTON, &DriveDialog::OnTest, this);
         ok->Bind(wxEVT_BUTTON, &DriveDialog::OnOk, this);
         type_->SetFocus();
@@ -235,8 +301,11 @@ public:
 
     json toJsonReq() const {
         json j = srd::toJson(read(), true);
-        j["keepPassword"] = edit_ && pass_->GetValue().empty();
-        if (edit_ && pass_->GetValue().empty()) j.erase("password");
+        std::string t = curType();
+        bool cloud = t == "dropbox" || t == "gdrive";
+        bool keep = edit_ && (cloud ? token_.empty() : pass_->GetValue().empty());
+        j["keepPassword"] = keep;
+        if (keep) j.erase("password");
         return j;
     }
     bool isEdit() const { return edit_; }
@@ -250,7 +319,7 @@ private:
         d.host = S(host_->GetValue().Trim().Trim(false));
         d.port = port_->GetValue();
         d.user = S(user_->GetValue());
-        d.password = S(pass_->GetValue());
+        { std::string t = curType(); d.password = (t == "dropbox" || t == "gdrive") ? token_ : S(pass_->GetValue()); }
         d.remotePath = S(path_->GetValue().Trim().Trim(false));
         if (d.remotePath.empty()) d.remotePath = "/";
         int ls = letter_->GetSelection();
@@ -275,7 +344,9 @@ private:
 
     void OnOk(wxCommandEvent& e) {
         if (name_->GetValue().Trim().empty()) { wxMessageBox("Escribe un nombre para la unidad.", "Falta un dato", wxOK | wxICON_WARNING, this); name_->SetFocus(); return; }
-        if (host_->GetValue().Trim().empty()) { wxMessageBox(U8("Escribe el servidor o la dirección."), "Falta un dato", wxOK | wxICON_WARNING, this); host_->SetFocus(); return; }
+        bool cloudT = curType() == "dropbox" || curType() == "gdrive";
+        if (cloudT && !edit_ && token_.empty()) { wxMessageBox(U8("Conecta la cuenta antes de aceptar."), U8("Falta un dato"), wxOK | wxICON_WARNING, this); connect_->SetFocus(); return; }
+        if (!cloudT && host_->GetValue().Trim().empty()) { wxMessageBox(U8("Escribe el servidor o la dirección."), "Falta un dato", wxOK | wxICON_WARNING, this); host_->SetFocus(); return; }
         if (letter_->GetSelection() < 0) { wxMessageBox("Elige una letra de unidad.", "Falta un dato", wxOK | wxICON_WARNING, this); letter_->SetFocus(); return; }
         e.Skip();
     }
@@ -285,20 +356,70 @@ private:
     void showRow(wxWindow* ctl, bool show) {
         for (auto& r : rows_) if (r.ctl == ctl) { r.label->Show(show); r.ctl->Show(show); }
     }
-    void UpdateFields() {
+    wxStaticText* labelOf(wxWindow* ctl) {
+        for (auto& r : rows_) if (r.ctl == ctl) return r.label;
+        return nullptr;
+    }
+    std::string curType() {
         int ts = type_->GetSelection();
-        std::string t = ts >= 0 ? S(((wxStringClientData*)type_->GetClientObject(ts))->GetData()) : "ftp";
+        return ts >= 0 ? S(((wxStringClientData*)type_->GetClientObject(ts))->GetData()) : "ftp";
+    }
+    void UpdateFields() {
+        std::string t = curType();
         bool ftp = t == "ftp", sftp = t == "sftp", dav = t == "webdav";
+        bool db = t == "dropbox", gd = t == "gdrive", cloud = db || gd;
+        showRow(host_, !cloud || (db ? !srd::dropboxBuiltIn() : !srd::googleBuiltIn()));
+        labelOf(host_)->SetLabel(cloud ? U8("&Clave de aplicación (solo si la aplicación no la trae integrada):") : U8("&Servidor o dirección (en WebDAV, la URL completa):"));
+        showRow(port_, !cloud);
+        showRow(pass_, !cloud);
         showRow(tls_, ftp);
         showRow(verify_, ftp || dav);
         showRow(key_, sftp);
         showRow(fp_, sftp);
         showRow(user_, true);
+        labelOf(user_)->SetLabel(cloud ? U8("Cuenta conectada (solo lectura):") : U8("&Usuario:"));
+        user_->SetEditable(!cloud);
+        showRow(connect_, cloud);
+        connect_->SetLabel(db ? U8("&Conectar con Dropbox...") : U8("&Conectar con Google Drive..."));
         Layout();
         Fit();
     }
 
+    void OnConnect() {
+        std::string t = curType();
+        std::string clientId = S(host_->GetValue().Trim().Trim(false));
+        std::string refresh, account, err;
+        if (t == "dropbox") {
+            if (clientId.empty() && !srd::dropboxBuiltIn()) { wxMessageBox(U8("Falta la clave de aplicación de Dropbox. Escríbela en su campo."), "Dropbox", wxOK | wxICON_WARNING, this); return; }
+            srd::OAuthStart st = srd::dropboxAuthStart(clientId);
+            wxLaunchDefaultBrowser(U(st.url));
+            wxTextEntryDialog td(this, U8("Se ha abierto el navegador. Autoriza el acceso en Dropbox, copia el código que te muestra y pégalo aquí."), U8("Código de Dropbox"));
+            if (td.ShowModal() != wxID_OK) return;
+            std::string code = S(td.GetValue().Trim().Trim(false));
+            if (code.empty()) return;
+            wxBusyCursor busy;
+            if (!srd::dropboxExchange(clientId, code, st.verifier, refresh, account, err)) { wxMessageBox(U(err), "Dropbox", wxOK | wxICON_ERROR, this); return; }
+        } else {
+            if (clientId.empty() && !srd::googleBuiltIn()) { wxMessageBox(U8("Falta el identificador de cliente de Google. Escríbelo en su campo."), "Google Drive", wxOK | wxICON_WARNING, this); return; }
+            Loopback lb;
+            if (!lb.open()) { wxMessageBox(U8("No se pudo preparar la conexión local."), "Google Drive", wxOK | wxICON_ERROR, this); return; }
+            srd::OAuthStart st = srd::googleAuthStart(clientId, lb.port);
+            wxLaunchDefaultBrowser(U(st.url));
+            if (wxMessageBox(U8("Se ha abierto el navegador. Inicia sesión en Google y autoriza el acceso. Cuando termines, pulsa Aceptar aquí."), "Google Drive", wxOK | wxCANCEL | wxICON_INFORMATION, this) != wxOK) return;
+            wxBusyCursor busy;
+            bool denied = false;
+            std::string code = lb.waitCode(20, denied);
+            if (code.empty()) { wxMessageBox(denied ? U8("Has cancelado la autorización en Google.") : U8("No se recibió la autorización. Vuelve a intentarlo."), "Google Drive", wxOK | wxICON_WARNING, this); return; }
+            if (!srd::googleExchange(clientId, code, st.verifier, st.redirect, refresh, account, err)) { wxMessageBox(U(err), "Google Drive", wxOK | wxICON_ERROR, this); return; }
+        }
+        token_ = refresh;
+        user_->SetValue(U(account));
+        wxMessageBox(U8("Cuenta conectada.") + (account.empty() ? wxString() : U8(" Cuenta: ") + U(account)), "Servicios Radio Drive", wxOK | wxICON_INFORMATION, this);
+    }
+
     bool edit_ = false;
+    std::string token_;
+    wxButton* connect_ = nullptr;
     DriveConfig cfg_;
     wxTextCtrl *name_, *host_, *user_, *pass_, *path_, *key_, *fp_;
     wxChoice *type_, *letter_;
