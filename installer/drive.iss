@@ -30,11 +30,15 @@ Source: "..\dist\ServiciosRadioDriveAdmin.exe"; DestDir: "{app}"; Flags: ignorev
 Source: "Dokan_x64.msi"; DestDir: "{tmp}"; Flags: deleteafterinstall
 Source: "..\LICENSE"; DestDir: "{app}"
 
+[Tasks]
+Name: "desktopicon"; Description: "Crear un icono del panel en el escritorio"
+
 [Dirs]
 Name: "{commonappdata}\ServiciosRadioDrive"; Permissions: system-full admins-full
 
 [Icons]
 Name: "{group}\Administrar Servicios Radio Drive"; Filename: "{app}\ServiciosRadioDriveAdmin.exe"
+Name: "{autodesktop}\Servicios Radio Drive"; Filename: "{app}\ServiciosRadioDriveAdmin.exe"; Tasks: desktopicon
 
 [Run]
 Filename: "{sys}\msiexec.exe"; Parameters: "/i ""{tmp}\Dokan_x64.msi"" /qn /norestart"; StatusMsg: "Instalando el controlador Dokan..."; Flags: waituntilterminated
