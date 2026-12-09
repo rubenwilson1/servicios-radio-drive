@@ -9,6 +9,8 @@
 
 #include <curl/curl.h>
 #include <thread>
+#include <atomic>
+#include <mutex>
 
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -201,34 +203,52 @@ struct Loopback {
         port = ntohs(a.sin_port);
         return true;
     }
-    // Espera hasta timeoutSec segundos; devuelve el parámetro "code" o vacío.
-    std::string waitCode(int timeoutSec, bool& denied) {
-        denied = false;
-        fd_set fds;
-        FD_ZERO(&fds);
-        FD_SET(sock, &fds);
-        timeval tv = {timeoutSec, 0};
-        if (select(0, &fds, nullptr, nullptr, &tv) <= 0) return std::string();
-        SOCKET c = accept(sock, nullptr, nullptr);
-        if (c == INVALID_SOCKET) return std::string();
-        char buf[4096];
-        int n = recv(c, buf, sizeof buf - 1, 0);
-        std::string req = n > 0 ? std::string(buf, n) : std::string();
-        std::string code;
-        size_t p = req.find("code=");
-        if (p != std::string::npos) {
-            size_t e = req.find_first_of("& \r\n", p);
-            code = urlDec(req.substr(p + 5, e == std::string::npos ? std::string::npos : e - p - 5));
-        } else if (req.find("error=") != std::string::npos) denied = true;
-        std::string html = "<html><head><meta charset=\"utf-8\"><title>Servicios Radio Drive</title></head><body><h1>";
-        html += code.empty() ? "No se pudo conectar" : "Cuenta conectada";
-        html += "</h1><p>Ya puedes cerrar esta pestaña y volver a Servicios Radio Drive.</p></body></html>";
-        std::string resp = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: " + std::to_string(html.size()) + "\r\nConnection: close\r\n\r\n" + html;
-        send(c, resp.data(), (int)resp.size(), 0);
-        closesocket(c);
-        return code;
+    // Sirve en segundo plano hasta recibir el código (o hasta que se pida parar).
+    void start() {
+        th = std::thread([this] {
+            for (int i = 0; i < 600 && !stop.load() && !done.load(); i++) {
+                fd_set fds;
+                FD_ZERO(&fds);
+                FD_SET(sock, &fds);
+                timeval tv = {0, 500000};
+                if (select(0, &fds, nullptr, nullptr, &tv) <= 0) continue;
+                SOCKET c = accept(sock, nullptr, nullptr);
+                if (c == INVALID_SOCKET) continue;
+                DWORD to = 3000;
+                setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, (const char*)&to, sizeof to);
+                char buf[8192];
+                int n = recv(c, buf, sizeof buf - 1, 0);
+                std::string req = n > 0 ? std::string(buf, n) : std::string();
+                std::string cd;
+                bool den = false;
+                size_t p = req.find("code=");
+                if (p != std::string::npos) {
+                    size_t e = req.find_first_of("& \r\n", p);
+                    cd = urlDec(req.substr(p + 5, e == std::string::npos ? std::string::npos : e - p - 5));
+                } else if (req.find("error=") != std::string::npos) den = true;
+                bool real = !cd.empty() || den;
+                std::string html = "<html><head><meta charset=\"utf-8\"><title>Servicios Radio Drive</title></head><body><h1>";
+                html += !cd.empty() ? "Cuenta conectada" : (den ? "No se pudo conectar" : "Servicios Radio Drive");
+                html += "</h1><p>Ya puedes cerrar esta pestaña y volver a Servicios Radio Drive.</p></body></html>";
+                std::string resp = std::string(real ? "HTTP/1.1 200 OK" : "HTTP/1.1 404 Not Found") + "\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: " + std::to_string(html.size()) + "\r\nConnection: close\r\n\r\n" + html;
+                send(c, resp.data(), (int)resp.size(), 0);
+                shutdown(c, SD_SEND);
+                closesocket(c);
+                if (real) {
+                    { std::lock_guard<std::mutex> g(mu); code = cd; denied = den; }
+                    done = true;
+                }
+            }
+        });
     }
-    ~Loopback() { if (sock != INVALID_SOCKET) closesocket(sock); }
+    bool finished() { return done.load(); }
+    std::string getCode(bool& den) { std::lock_guard<std::mutex> g(mu); den = denied; return code; }
+    std::thread th;
+    std::atomic<bool> stop{false}, done{false};
+    std::mutex mu;
+    std::string code;
+    bool denied = false;
+    ~Loopback() { stop = true; if (th.joinable()) th.join(); if (sock != INVALID_SOCKET) closesocket(sock); }
 };
 
 // ---------------------------------------------------------------- Dialogo de unidad
@@ -415,11 +435,25 @@ private:
             Loopback lb;
             if (!lb.open()) { wxMessageBox(U8("No se pudo preparar la conexión local."), "Google Drive", wxOK | wxICON_ERROR, this); return; }
             srd::OAuthStart st = srd::googleAuthStart(clientId, lb.port);
+            lb.start();
             wxLaunchDefaultBrowser(U(st.url));
-            if (wxMessageBox(U8("Se ha abierto el navegador. Inicia sesión en Google y autoriza el acceso. Cuando termines, pulsa Aceptar aquí."), "Google Drive", wxOK | wxCANCEL | wxICON_INFORMATION, this) != wxOK) return;
+            wxTextEntryDialog td(this, U8("Se ha abierto el navegador. Inicia sesión en Google y autoriza el acceso. Esta ventana se cierra sola al terminar. Si el navegador no vuelve a la aplicación, copia aquí la dirección de esa página (o el código) y pulsa Aceptar."), U8("Conectar con Google Drive"));
+            wxTimer tmr(&td);
+            td.Bind(wxEVT_TIMER, [&](wxTimerEvent&) { if (lb.finished()) td.EndModal(wxID_OK); });
+            tmr.Start(400);
+            if (td.ShowModal() != wxID_OK) return;
+            tmr.Stop();
             wxBusyCursor busy;
             bool denied = false;
-            std::string code = lb.waitCode(20, denied);
+            std::string code = lb.getCode(denied);
+            if (code.empty() && !denied) {
+                std::string typed = S(td.GetValue().Trim().Trim(false));
+                size_t cp = typed.find("code=");
+                if (cp != std::string::npos) {
+                    size_t ce = typed.find_first_of("& \r\n", cp);
+                    code = urlDec(typed.substr(cp + 5, ce == std::string::npos ? std::string::npos : ce - cp - 5));
+                } else if (!typed.empty() && typed.find("://") == std::string::npos) code = typed;
+            }
             if (code.empty()) { wxMessageBox(denied ? U8("Has cancelado la autorización en Google.") : U8("No se recibió la autorización. Vuelve a intentarlo."), "Google Drive", wxOK | wxICON_WARNING, this); return; }
             if (!srd::googleExchange(clientId, code, st.verifier, st.redirect, refresh, account, err)) { wxMessageBox(U(err), "Google Drive", wxOK | wxICON_ERROR, this); return; }
         }
