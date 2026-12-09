@@ -360,7 +360,7 @@ private:
         for (auto& r : rows_) if (r.ctl == ctl) return r.label;
         return nullptr;
     }
-    std::string curType() {
+    std::string curType() const {
         int ts = type_->GetSelection();
         return ts >= 0 ? S(((wxStringClientData*)type_->GetClientObject(ts))->GetData()) : "ftp";
     }
