@@ -69,21 +69,50 @@ jobs:
             $binaryPath = "`"$rclone`" mount fixture: $drive --config `"$cfg`" --cache-dir `"$cache`" --vfs-cache-mode off --buffer-size 16M --volname MountSmoke --option `"FileSecurity=$security`" --log-file `"$lab\mount.log`" --log-level NOTICE"
             New-Service -Name $svc -BinaryPathName $binaryPath -StartupType Automatic | Out-Null
             Start-Service $svc
-            if (!(Wait-Until { (Get-CimInstance Win32_Service -Filter "Name='$svc'").State -eq 'Running' -and [IO.File]::Exists("$drive\read.txt") } 30)) { throw 'Mount not ready under SYSTEM.' }
             $systemService = Get-CimInstance Win32_Service -Filter "Name='$svc'"
             if ($systemService.StartName -notin @('LocalSystem','NT AUTHORITY\SYSTEM') -or $systemService.StartMode -ne 'Auto') { throw 'Service identity or startup configuration incorrect.' }
-            Write-Output 'SYSTEM: service started and file present. Runner was not rebooted; boot timing not validated.'
+            $errorsFound = [Collections.Generic.List[string]]::new()
             @'
-          param($Drive,$OutputPath,$ExpectedHash)
+          param($Drive,$OutputPath,$ExpectedHash,[switch]$ReadOnly)
           $id = [Security.Principal.WindowsIdentity]::GetCurrent()
           $principal = [Security.Principal.WindowsPrincipal]::new($id)
           $result = [ordered]@{sid=$id.User.Value; elevated=$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator); visible=("$Drive\" -in [Environment]::GetLogicalDrives()); listed=$false; listError=''; read=$false; readError=''; write=$false; writeError=''}
           try { $null = [IO.Directory]::GetFileSystemEntries("$Drive\"); $result.listed=$true } catch { $result.listError = $_.Exception.GetBaseException().GetType().Name }
           try { $result.read = ((Get-FileHash -LiteralPath "$Drive\read.txt" -ErrorAction Stop).Hash -eq $ExpectedHash) } catch { $result.readError = $_.Exception.GetBaseException().GetType().Name }
-          try { [IO.File]::WriteAllText("$Drive\write-$($id.User.Value).txt",'synthetic-copy'); $result.write=$true } catch { $result.writeError = $_.Exception.GetBaseException().GetType().Name }
+          if (!$ReadOnly) { try { [IO.File]::WriteAllText("$Drive\write-$($id.User.Value).txt",'synthetic-copy'); $result.write=$true } catch { $result.writeError = $_.Exception.GetBaseException().GetType().Name } }
           $result | ConvertTo-Json -Compress | Set-Content -LiteralPath $OutputPath -Encoding ascii
           '@ | Set-Content -LiteralPath "$lab\probe.ps1" -Encoding ascii
+            $shell = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+            $systemTask = 'MountSmokeSystem'
+            $systemResult = "$results\System.json"
+            $ready = $false
+            try {
+              $action = New-ScheduledTaskAction -Execute $shell -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$lab\probe.ps1`" -Drive $drive -OutputPath `"$systemResult`" -ExpectedHash $hash -ReadOnly"
+              $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+              Register-ScheduledTask -TaskName $systemTask -Action $action -Principal $principal -Force | Out-Null
+              $ready = Wait-Until {
+                if ((Get-ScheduledTask $systemTask).State -eq 'Running') { return $false }
+                if (Test-Path -LiteralPath $systemResult) { Remove-Item -LiteralPath $systemResult -Force }
+                Start-ScheduledTask -TaskName $systemTask
+                if (!(Wait-Until { (Test-Path -LiteralPath $systemResult) -and (Get-ScheduledTask $systemTask).State -ne 'Running' } 5)) { return $false }
+                try {
+                  $r = Get-Content -LiteralPath $systemResult -Raw | ConvertFrom-Json
+                  return $r.sid -eq 'S-1-5-18' -and $r.read
+                } catch { return $false }
+              } 28
+              if (!$ready) {
+                if (Test-Path -LiteralPath $systemResult) { Write-Output ('SYSTEM probe: ' + (Get-Content -LiteralPath $systemResult -Raw)) }
+                throw 'Read from SYSTEM did not pass.'
+              }
+              Write-Output 'SYSTEM PASS: fixture hash matched under S-1-5-18. No reboot tested.'
+            } catch {
+              Write-Output "SYSTEM FAIL: $($_.Exception.Message)"
+              $errorsFound.Add('SYSTEM read')
+            } finally {
+              Unregister-ScheduledTask -TaskName $systemTask -Confirm:$false -ErrorAction SilentlyContinue
+            }
             foreach ($user in $users) {
+              try {
               $output = "$results\$($user.tag).json"
               $target = 'MountSmoke' + $user.tag
               & icacls $results /grant "*$($user.sid):(OI)(CI)M" | Out-Null
@@ -99,11 +128,18 @@ jobs:
               if ($user.tag -eq 'Allow') {
                 if (!$r.listed -or !$r.read -or !$r.write -or !(Wait-Until { [IO.File]::Exists($wrote) -and [IO.File]::ReadAllText($wrote) -eq 'synthetic-copy' } 8)) { throw 'Authorized user failed file access.' }
               } elseif ($r.listed -or $r.read -or $r.write -or (Test-Path -LiteralPath $wrote)) { throw 'Unauthorized user was not fully denied.' }
+              elseif (!$ready -and !(Test-Path "$src\write-$allowed.txt")) { throw 'Cannot certify denial without a known-live mount.' }
+              elseif (!$r.visible -and 'UnauthorizedAccessException' -notin @($r.listError,$r.readError,$r.writeError)) { throw 'Drive not visible and no permission-denied error observed from this token.' }
+              } catch {
+                Write-Output "$($user.tag) FAIL: $($_.Exception.Message)"
+                $errorsFound.Add($user.tag)
+              }
             }
             if (Get-ChildItem $cache -Recurse -Force -File) { throw 'Unexpected VFS disk cache files.' }
             Stop-Service $svc
             if (!(Wait-Until { !(Test-Path "$drive\") } 20)) { throw 'Mount still exists after service stop.' }
-            Write-Output 'Mount removed after stopping the service; no disk-cache files detected.'
+            Write-Output 'Service stopped; no disk-cache files detected. Drive visibility after stop checked in the runner session only.'
+            if ($errorsFound.Count) { throw ('Failed checks: ' + ($errorsFound -join ', ')) }
           } finally {
             if (Test-Path "$lab\mount.log") { Get-Content "$lab\mount.log" -Tail 25 }
             if (Get-Service $svc -ErrorAction SilentlyContinue) { Stop-Service $svc -ErrorAction SilentlyContinue; & sc.exe delete $svc | Out-Null }
