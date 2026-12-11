@@ -118,7 +118,10 @@ jobs:
               & icacls $results /grant "*$($user.sid):(OI)(CI)M" | Out-Null
               if ($LASTEXITCODE -ne 0) { throw 'Could not grant access to test result directory.' }
               $action = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$lab\probe.ps1`" -Drive $drive -OutputPath `"$output`" -ExpectedHash $hash"
-              Register-ScheduledTask -TaskName $target -Action $action -User ".\$($user.name)" -Password $user.password -RunLevel Limited -Force | Out-Null
+              $account = [Security.Principal.SecurityIdentifier]::new($user.sid).Translate([Security.Principal.NTAccount]).Value
+              $roundTrip = [Security.Principal.NTAccount]::new($account).Translate([Security.Principal.SecurityIdentifier]).Value
+              if ($account -ine "$env:COMPUTERNAME\$($user.name)" -or $roundTrip -ne $user.sid) { throw 'Local user could not be resolved to its expected SID.' }
+              Register-ScheduledTask -TaskName $target -Action $action -User $account -Password $user.password -RunLevel Limited -Force | Out-Null
               Start-ScheduledTask -TaskName $target
               if (!(Wait-Until { (Test-Path -LiteralPath $output) -and (Get-ScheduledTask -TaskName $target).State -ne 'Running' } 25)) { throw "Could not collect $($user.tag) run from a standard-user task." }
               $r = Get-Content -LiteralPath $output -Raw | ConvertFrom-Json
