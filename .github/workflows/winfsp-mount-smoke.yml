@@ -1,0 +1,116 @@
+name: WinFsp mount smoke test
+on:
+  push:
+    branches: [prueba-winfsp-rclone]
+    paths: ['.github/workflows/winfsp-mount-smoke.yml']
+permissions: {}
+jobs:
+  mount:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - name: Verify isolated mount and test both standard accounts
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $lab = Join-Path $env:ProgramData ('MountSmoke-' + [guid]::NewGuid().ToString('N'))
+          $src = Join-Path $lab 'remote'
+          $cache = Join-Path $lab 'vfs-cache'
+          $results = Join-Path $lab 'results'
+          New-Item -ItemType Directory -Path $lab,$src,$cache,$results | Out-Null
+          $svc = 'RcloneWinFspSmoke'
+          $server = $null
+          $existing = [Environment]::GetLogicalDrives()
+          $drive = @('R:', 'S:', 'T:', 'U:', 'V:' | Where-Object { ("$_\") -notin $existing })[0]
+          if (!$drive) { throw 'No free mount letter.' }
+          function Download($url,$out,$sha) {
+            Invoke-WebRequest -Uri $url -OutFile $out
+            if ((Get-FileHash -Algorithm SHA256 -LiteralPath $out).Hash -ne $sha) { throw 'Download checksum mismatch.' }
+          }
+          function Wait-Until([scriptblock]$condition, [int]$seconds) {
+            $deadline = [DateTime]::UtcNow.AddSeconds($seconds)
+            do {
+              if (& $condition) { return $true }
+              Start-Sleep -Milliseconds 400
+            } while ([DateTime]::UtcNow -lt $deadline)
+            return $false
+          }
+          $users = @()
+          try {
+            $msi = Join-Path $lab 'winfsp.msi'
+            $zip = Join-Path $lab 'rclone.zip'
+            Download 'https://github.com/winfsp/winfsp/releases/download/v2.2/winfsp-2.2.26323.msi' $msi '36ce01f9eedbbe6842b7fb4bedc79d7d4f71983e8aceb6877b46a07b331c7e19'
+            Download 'https://downloads.rclone.org/v1.76.1/rclone-v1.76.1-windows-amd64.zip' $zip 'dd427474e0cdb8bf1461c742340c893f153ec7bede92e5c1c80659248ec1dfa8'
+            $installer = Start-Process msiexec.exe -ArgumentList "/i `"$msi`" /quiet /norestart" -Wait -PassThru
+            if ($installer.ExitCode -ne 0) { throw "WinFsp MSI exit: $($installer.ExitCode)." }
+            Expand-Archive -LiteralPath $zip -DestinationPath $lab
+            $rclone = Join-Path $lab 'rclone-v1.76.1-windows-amd64\rclone.exe'
+            $null = & $rclone version
+            if ($LASTEXITCODE -ne 0) { throw 'rclone executable failed.' }
+            $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+            $listener.Start(); $port = $listener.LocalEndpoint.Port; $listener.Stop()
+            $origin = "http://127.0.0.1:$port/"
+            $cfg = Join-Path $lab 'rclone.conf'
+            @("[fixture]",'type = webdav', 'vendor = other', "url = $origin") | Set-Content -LiteralPath $cfg -Encoding ascii
+            'synthetic-WinFsp-test' | Set-Content -LiteralPath "$src\read.txt" -Encoding ascii -NoNewline
+            $hash = (Get-FileHash "$src\read.txt").Hash
+            $server = Start-Process $rclone -ArgumentList "serve webdav `"$src`" --addr 127.0.0.1:$port --config NUL --vfs-cache-mode off" -PassThru -RedirectStandardError "$lab\origin.log"
+            if (!(Wait-Until { try { (Invoke-WebRequest "${origin}read.txt" -TimeoutSec 2).StatusCode -eq 200 } catch { $false } } 15)) { throw 'Fictitious WebDAV fixture failed.' }
+            foreach ($tag in 'Allow','Deny') {
+              $name = "MountSmoke$tag"
+              $password = ([guid]::NewGuid().ToString('N') + '!Az9')
+              Write-Output "::add-mask::$password"
+              $user = New-LocalUser -Name $name -Password (ConvertTo-SecureString $password -AsPlainText -Force)
+              $users += [pscustomobject]@{name=$name; password=$password; sid=$user.SID.Value; tag=$tag}
+              Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $user
+            }
+            $allowed = $users[0].sid
+            $security = "D:P(A;;FA;;;SY)(A;;FA;;;$allowed)"
+            $binaryPath = "`"$rclone`" mount fixture: $drive --config `"$cfg`" --cache-dir `"$cache`" --vfs-cache-mode off --buffer-size 16M --volname MountSmoke --option `"FileSecurity=$security`" --log-file `"$lab\mount.log`" --log-level NOTICE"
+            New-Service -Name $svc -BinaryPathName $binaryPath -StartupType Automatic | Out-Null
+            Start-Service $svc
+            if (!(Wait-Until { (Get-CimInstance Win32_Service -Filter "Name='$svc'").State -eq 'Running' -and [IO.File]::Exists("$drive\read.txt") } 30)) { throw 'Mount not ready under SYSTEM.' }
+            $systemService = Get-CimInstance Win32_Service -Filter "Name='$svc'"
+            if ($systemService.StartName -notin @('LocalSystem','NT AUTHORITY\SYSTEM') -or $systemService.StartMode -ne 'Auto') { throw 'Service identity or startup configuration incorrect.' }
+            Write-Output 'SYSTEM: service started and file present. Runner was not rebooted; boot timing not validated.'
+            @'
+          param($Drive,$OutputPath,$ExpectedHash)
+          $id = [Security.Principal.WindowsIdentity]::GetCurrent()
+          $principal = [Security.Principal.WindowsPrincipal]::new($id)
+          $result = [ordered]@{sid=$id.User.Value; elevated=$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator); visible=("$Drive\" -in [Environment]::GetLogicalDrives()); listed=$false; listError=''; read=$false; readError=''; write=$false; writeError=''}
+          try { $null = [IO.Directory]::GetFileSystemEntries("$Drive\"); $result.listed=$true } catch { $result.listError = $_.Exception.GetBaseException().GetType().Name }
+          try { $result.read = ((Get-FileHash -LiteralPath "$Drive\read.txt" -ErrorAction Stop).Hash -eq $ExpectedHash) } catch { $result.readError = $_.Exception.GetBaseException().GetType().Name }
+          try { [IO.File]::WriteAllText("$Drive\write-$($id.User.Value).txt",'synthetic-copy'); $result.write=$true } catch { $result.writeError = $_.Exception.GetBaseException().GetType().Name }
+          $result | ConvertTo-Json -Compress | Set-Content -LiteralPath $OutputPath -Encoding ascii
+          '@ | Set-Content -LiteralPath "$lab\probe.ps1" -Encoding ascii
+            foreach ($user in $users) {
+              $output = "$results\$($user.tag).json"
+              $target = 'MountSmoke' + $user.tag
+              & icacls $results /grant "*$($user.sid):(OI)(CI)M" | Out-Null
+              if ($LASTEXITCODE -ne 0) { throw 'Could not grant access to test result directory.' }
+              $action = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$lab\probe.ps1`" -Drive $drive -OutputPath `"$output`" -ExpectedHash $hash"
+              Register-ScheduledTask -TaskName $target -Action $action -User ".\$($user.name)" -Password $user.password -RunLevel Limited -Force | Out-Null
+              Start-ScheduledTask -TaskName $target
+              if (!(Wait-Until { (Test-Path -LiteralPath $output) -and (Get-ScheduledTask -TaskName $target).State -ne 'Running' } 25)) { throw "Could not collect $($user.tag) run from a standard-user task." }
+              $r = Get-Content -LiteralPath $output -Raw | ConvertFrom-Json
+              Write-Output "$($user.tag): visible=$($r.visible) listed=$($r.listed) read=$($r.read) write=$($r.write) listError=$($r.listError) readError=$($r.readError) writeError=$($r.writeError)"
+              if ($r.sid -ne $user.sid -or $r.elevated) { throw "Wrong token in $($user.tag) probe." }
+              $wrote = "$src\write-$($user.sid).txt"
+              if ($user.tag -eq 'Allow') {
+                if (!$r.listed -or !$r.read -or !$r.write -or !(Wait-Until { [IO.File]::Exists($wrote) -and [IO.File]::ReadAllText($wrote) -eq 'synthetic-copy' } 8)) { throw 'Authorized user failed file access.' }
+              } elseif ($r.listed -or $r.read -or $r.write -or (Test-Path -LiteralPath $wrote)) { throw 'Unauthorized user was not fully denied.' }
+            }
+            if (Get-ChildItem $cache -Recurse -Force -File) { throw 'Unexpected VFS disk cache files.' }
+            Stop-Service $svc
+            if (!(Wait-Until { !(Test-Path "$drive\") } 20)) { throw 'Mount still exists after service stop.' }
+            Write-Output 'Mount removed after stopping the service; no disk-cache files detected.'
+          } finally {
+            if (Test-Path "$lab\mount.log") { Get-Content "$lab\mount.log" -Tail 25 }
+            if (Get-Service $svc -ErrorAction SilentlyContinue) { Stop-Service $svc -ErrorAction SilentlyContinue; & sc.exe delete $svc | Out-Null }
+            foreach ($user in $users) {
+              Unregister-ScheduledTask -TaskName ('MountSmoke'+$user.tag) -Confirm:$false -ErrorAction SilentlyContinue
+              Remove-LocalUser -Name $user.name -ErrorAction SilentlyContinue
+            }
+            if ($server -and !$server.HasExited) { Stop-Process -Id $server.Id -ErrorAction SilentlyContinue }
+            Remove-Item -LiteralPath $lab -Recurse -Force -ErrorAction SilentlyContinue
+          }
