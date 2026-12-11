@@ -31,14 +31,15 @@ target_compile_definitions(srd_core PRIVATE SRD_VERSION="${SRD_FULL_VERSION}" SR
 
 add_executable(ServiciosRadioDriveService
     src/service/service_main.cpp
-    src/service/dokan_fs.cpp
+    src/service/rclone_mount.cpp
 )
-target_link_libraries(ServiciosRadioDriveService PRIVATE srd_core advapi32 shell32 ${DOKAN_LIB})
-target_include_directories(ServiciosRadioDriveService PRIVATE ${DOKAN_INCLUDE})
+set_target_properties(ServiciosRadioDriveService PROPERTIES OUTPUT_NAME ServiciosRadioDriveRclonePruebaService)
+target_link_libraries(ServiciosRadioDriveService PRIVATE srd_core advapi32 shell32)
 
 add_executable(ServiciosRadioDriveAdmin WIN32
     src/admin/admin_main.cpp
 )
+set_target_properties(ServiciosRadioDriveAdmin PROPERTIES OUTPUT_NAME ServiciosRadioDriveRclonePruebaAdmin)
 target_link_options(ServiciosRadioDriveAdmin PRIVATE "/MANIFESTUAC:level='requireAdministrator' uiAccess='false'")
 target_link_libraries(ServiciosRadioDriveAdmin PRIVATE srd_core wx::core wx::base advapi32 shell32 ws2_32)
 target_compile_definitions(ServiciosRadioDriveAdmin PRIVATE SRD_VERSION="${SRD_FULL_VERSION}" SRD_BUILD=${SRD_BUILD})
@@ -46,6 +47,7 @@ target_compile_definitions(ServiciosRadioDriveAdmin PRIVATE SRD_VERSION="${SRD_F
 add_executable(ServiciosRadioDriveShare WIN32
     src/share/share_main.cpp
 )
+set_target_properties(ServiciosRadioDriveShare PROPERTIES OUTPUT_NAME ServiciosRadioDriveRclonePruebaShare)
 target_link_libraries(ServiciosRadioDriveShare PRIVATE srd_core wx::core wx::base advapi32 shell32)
 
 add_executable(srd_selftest tests/selftest.cpp src/core/vfs.cpp src/core/parse.cpp src/core/config.cpp src/core/provider_curl.cpp src/core/cloud.cpp)

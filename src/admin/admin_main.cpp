@@ -41,7 +41,7 @@ static bool startService(wxString& err) {
     SC_HANDLE svc = OpenServiceW(scm, srd::kServiceName, SERVICE_START | SERVICE_QUERY_STATUS);
     if (!svc) { CloseServiceHandle(scm); err = "El servicio no esta instalado."; return false; }
     bool ok = StartServiceW(svc, 0, nullptr) || GetLastError() == ERROR_SERVICE_ALREADY_RUNNING;
-    if (!ok) err = wxString::Format("No se pudo iniciar el servicio (error %lu).", GetLastError());
+    if (!ok) err = U("No se pudo iniciar el servicio (error " + std::to_string(GetLastError()) + ").");
     CloseServiceHandle(svc);
     CloseServiceHandle(scm);
     if (ok) Sleep(1500);
@@ -62,114 +62,6 @@ static bool call(const json& req, json& resp, wxWindow* parent, bool allowStart 
     }
     wxMessageBox(U(err), "Servicios Radio Drive", wxOK | wxICON_ERROR, parent);
     return false;
-}
-
-
-// ---------------------------------------------------------------- Actualizador
-struct UpdateInfo {
-    bool ok = false;
-    int build = 0;
-    std::string url, error;
-    long long size = 0;
-};
-static size_t strCb(char* p, size_t s, size_t n, void* u) { ((std::string*)u)->append(p, s * n); return s * n; }
-static size_t fileCb(char* p, size_t s, size_t n, void* u) { return fwrite(p, s, n, (FILE*)u); }
-
-static UpdateInfo checkUpdate() {
-    UpdateInfo r;
-    CURL* h = curl_easy_init();
-    if (!h) { r.error = "No se pudo iniciar la conexión."; return r; }
-    std::string body;
-    struct curl_slist* hs = curl_slist_append(nullptr, "Accept: application/vnd.github+json");
-    curl_easy_setopt(h, CURLOPT_URL, "https://api.github.com/repos/rubenwilson1/servicios-radio-drive/releases?per_page=20");
-    curl_easy_setopt(h, CURLOPT_USERAGENT, "ServiciosRadioDrive");
-    char eb[CURL_ERROR_SIZE]; eb[0] = 0;
-    curl_easy_setopt(h, CURLOPT_ERRORBUFFER, eb);
-    curl_easy_setopt(h, CURLOPT_SSL_OPTIONS, (long)(CURLSSLOPT_REVOKE_BEST_EFFORT | CURLSSLOPT_NATIVE_CA));
-    curl_easy_setopt(h, CURLOPT_CONNECTTIMEOUT, 15L);
-    curl_easy_setopt(h, CURLOPT_HTTPHEADER, hs);
-    curl_easy_setopt(h, CURLOPT_FOLLOWLOCATION, 1L);
-    curl_easy_setopt(h, CURLOPT_TIMEOUT, 25L);
-    curl_easy_setopt(h, CURLOPT_NOSIGNAL, 1L);
-    curl_easy_setopt(h, CURLOPT_WRITEFUNCTION, strCb);
-    curl_easy_setopt(h, CURLOPT_WRITEDATA, &body);
-    CURLcode rc = curl_easy_perform(h);
-    long http = 0;
-    curl_easy_getinfo(h, CURLINFO_RESPONSE_CODE, &http);
-    if (rc != CURLE_OK || http != 200) {
-        r.error = "No se pudo consultar si hay versiones nuevas. ";
-        if (rc != CURLE_OK) r.error += std::string("Error de conexión: ") + (eb[0] ? eb : curl_easy_strerror(rc));
-        else r.error += "El servidor respondió con el código " + std::to_string(http) + ".";
-        curl_slist_free_all(hs); curl_easy_cleanup(h);
-        return r;
-    }
-    curl_slist_free_all(hs);
-    curl_easy_cleanup(h);
-    json j = json::parse(body, nullptr, false);
-    if (!j.is_array()) { r.error = "Respuesta no válida del servidor de actualizaciones."; return r; }
-    for (auto& rel : j) {
-        int b = -1;
-        std::string tag = rel.value("tag_name", "");
-        if (sscanf(tag.c_str(), "v0.1.%d-dev", &b) != 1 || b < 0) continue;
-        if (!rel.contains("assets")) continue;
-        for (auto& a : rel["assets"]) {
-            if (a.value("name", "") == "ServiciosRadioDrive-Setup.exe" && b > r.build) {
-                r.build = b;
-                r.url = a.value("browser_download_url", "");
-                r.size = a.value("size", 0LL);
-            }
-        }
-    }
-    r.ok = true;
-    return r;
-}
-
-static int progressCb(void* u, curl_off_t total, curl_off_t now, curl_off_t, curl_off_t) {
-    auto* d = (wxProgressDialog*)u;
-    int pct = total > 0 ? (int)(now * 100 / total) : 0;
-    return d->Update(pct, wxString::Format(U8("Descargando la actualización: %d %%"), pct)) ? 0 : 1;
-}
-
-// Descarga el instalador y lo lanza en modo silencioso. Devuelve true si el panel debe cerrarse.
-static bool downloadAndInstall(const UpdateInfo& u, wxWindow* parent) {
-    wchar_t tmp[MAX_PATH];
-    GetTempPathW(MAX_PATH, tmp);
-    std::wstring path = std::wstring(tmp) + L"ServiciosRadioDrive-Setup-" + std::to_wstring(u.build) + L".exe";
-    FILE* f = _wfopen(path.c_str(), L"wb");
-    if (!f) { wxMessageBox(U8("No se pudo crear el archivo temporal."), "Actualización", wxOK | wxICON_ERROR, parent); return false; }
-    wxProgressDialog dlg(U8("Actualización"), U8("Descargando la actualización: 0 %"), 100, parent, wxPD_APP_MODAL | wxPD_CAN_ABORT | wxPD_AUTO_HIDE);
-    CURL* h = curl_easy_init();
-    curl_easy_setopt(h, CURLOPT_URL, u.url.c_str());
-    curl_easy_setopt(h, CURLOPT_USERAGENT, "ServiciosRadioDrive");
-    curl_easy_setopt(h, CURLOPT_FOLLOWLOCATION, 1L);
-    curl_easy_setopt(h, CURLOPT_SSL_OPTIONS, (long)(CURLSSLOPT_REVOKE_BEST_EFFORT | CURLSSLOPT_NATIVE_CA));
-    curl_easy_setopt(h, CURLOPT_NOSIGNAL, 1L);
-    curl_easy_setopt(h, CURLOPT_LOW_SPEED_LIMIT, 1L);
-    curl_easy_setopt(h, CURLOPT_LOW_SPEED_TIME, 60L);
-    curl_easy_setopt(h, CURLOPT_WRITEFUNCTION, fileCb);
-    curl_easy_setopt(h, CURLOPT_WRITEDATA, f);
-    curl_easy_setopt(h, CURLOPT_NOPROGRESS, 0L);
-    curl_easy_setopt(h, CURLOPT_XFERINFOFUNCTION, progressCb);
-    curl_easy_setopt(h, CURLOPT_XFERINFODATA, &dlg);
-    CURLcode rc = curl_easy_perform(h);
-    long http = 0;
-    curl_easy_getinfo(h, CURLINFO_RESPONSE_CODE, &http);
-    curl_off_t got = 0;
-    curl_easy_getinfo(h, CURLINFO_SIZE_DOWNLOAD_T, &got);
-    curl_easy_cleanup(h);
-    fclose(f);
-    if (rc != CURLE_OK || http != 200 || (u.size > 0 && got != u.size)) {
-        _wremove(path.c_str());
-        wxMessageBox(U8("La descarga no se completó. No se ha cambiado nada."), "Actualización", wxOK | wxICON_ERROR, parent);
-        return false;
-    }
-    dlg.Hide();
-    HINSTANCE r = ShellExecuteW(nullptr, L"open", path.c_str(), L"/SILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS", nullptr, SW_SHOWNORMAL);
-    if ((INT_PTR)r <= 32) {
-        wxMessageBox(U8("No se pudo iniciar el instalador."), "Actualización", wxOK | wxICON_ERROR, parent);
-        return false;
-    }
-    return true;
 }
 
 
@@ -278,9 +170,9 @@ public:
         (void)addRow;
 
         type_ = mk("&Tipo de unidad:", [&] { return new wxChoice(this, wxID_ANY); });
-        name_ = mk("&Nombre de la unidad:", [&] { return new wxTextCtrl(this, wxID_ANY, d ? U(d->name) : wxString()); });
+        name_ = mk("&Nombre de la unidad:", [&] { return new wxTextCtrl(this, wxID_ANY, d ? U(d->name) : wxString("Radio Drive Beta")); });
         for (auto& t : types) type_->Append(U(t["name"].get<std::string>()), new wxStringClientData(U(t["id"].get<std::string>())));
-        host_ = mk(U8("&Servidor o dirección (en WebDAV, la URL completa):"), [&] { return new wxTextCtrl(this, wxID_ANY, d ? U(d->host) : wxString()); });
+        host_ = mk(U8("&Servidor o dirección (en WebDAV, la URL completa):"), [&] { return new wxTextCtrl(this, wxID_ANY, d ? U(d->host) : wxString("http://127.0.0.1:39167/")); });
         port_ = mk("&Puerto (0 = el habitual):", [&] { return new wxSpinCtrl(this, wxID_ANY, wxEmptyString, wxDefaultPosition, wxDefaultSize, wxSP_ARROW_KEYS, 0, 65535, d ? d->port : 0); });
         user_ = mk("&Usuario:", [&] { return new wxTextCtrl(this, wxID_ANY, d ? U(d->user) : wxString()); });
         pass_ = mk(edit_ ? U8("&Contraseña (vacia = no cambiarla):") : U8("&Contraseña:"), [&] { return new wxTextCtrl(this, wxID_ANY, wxEmptyString, wxDefaultPosition, wxDefaultSize, wxTE_PASSWORD); });
@@ -292,8 +184,7 @@ public:
         connect_ = mk("&Conexión de la cuenta:", [&] { return new wxButton(this, wxID_ANY, "Conectar"); });
         key_ = mk("Archivo de clave &privada SSH (opcional, solo SFTP):", [&] { return new wxTextCtrl(this, wxID_ANY, d ? U(d->sshKeyFile) : wxString()); });
         fp_ = mk("&Huella SHA256 del servidor SSH (opcional, solo SFTP):", [&] { return new wxTextCtrl(this, wxID_ANY, d ? U(d->sshFingerprint) : wxString()); });
-        rc_ = mk("Memoria para &lectura anticipada, en MB (0 = ninguna):", [&] { return new wxSpinCtrl(this, wxID_ANY, wxEmptyString, wxDefaultPosition, wxDefaultSize, wxSP_ARROW_KEYS, 0, 1024, d ? d->readCacheMB : 32); });
-        wb_ = mk(U8("Tamaño maximo de un archivo que se escribe, en &MB:"), [&] { return new wxSpinCtrl(this, wxID_ANY, wxEmptyString, wxDefaultPosition, wxDefaultSize, wxSP_ARROW_KEYS, 1, 8192, d ? d->writeBufferMB : 256); });
+        rc_ = mk("Memoria por archivo de &lectura, en MB (0 = ninguna):", [&] { return new wxSpinCtrl(this, wxID_ANY, wxEmptyString, wxDefaultPosition, wxDefaultSize, wxSP_ARROW_KEYS, 0, 1024, d ? d->readCacheMB : 32); });
 
         top->Add(grid, 1, wxEXPAND | wxALL, 10);
 
@@ -360,7 +251,6 @@ private:
         d.sshKeyFile = S(key_->GetValue().Trim().Trim(false));
         d.sshFingerprint = S(fp_->GetValue().Trim().Trim(false));
         d.readCacheMB = rc_->GetValue();
-        d.writeBufferMB = wb_->GetValue();
         return d;
     }
 
@@ -401,13 +291,13 @@ private:
         bool db = t == "dropbox", gd = t == "gdrive", cloud = db || gd;
         showRow(host_, !cloud || (db ? !srd::dropboxBuiltIn() : !srd::googleBuiltIn()));
         labelOf(host_)->SetLabel(cloud ? U8("&Clave de aplicación (solo si la aplicación no la trae integrada):") : U8("&Servidor o dirección (en WebDAV, la URL completa):"));
-        showRow(port_, !cloud);
-        showRow(pass_, !cloud);
+        showRow(port_, !cloud && !dav);
+        showRow(pass_, !cloud && !dav);
         showRow(tls_, ftp);
-        showRow(verify_, ftp || dav);
+        showRow(verify_, ftp);
         showRow(key_, sftp);
         showRow(fp_, sftp);
-        showRow(user_, true);
+        showRow(user_, !dav);
         labelOf(user_)->SetLabel(cloud ? U8("Cuenta conectada (solo lectura):") : U8("&Usuario:"));
         user_->SetEditable(!cloud);
         showRow(connect_, cloud);
@@ -468,14 +358,14 @@ private:
     DriveConfig cfg_;
     wxTextCtrl *name_, *host_, *user_, *pass_, *path_, *key_, *fp_;
     wxChoice *type_, *letter_;
-    wxSpinCtrl *port_, *rc_, *wb_;
+    wxSpinCtrl *port_, *rc_;
     wxCheckBox *tls_, *verify_;
 };
 
 // ---------------------------------------------------------------- Ventana principal
 class MainFrame : public wxFrame {
 public:
-    MainFrame() : wxFrame(nullptr, wxID_ANY, U8("Servicios Radio Drive - Administración"), wxDefaultPosition, wxSize(760, 460)) {
+    MainFrame() : wxFrame(nullptr, wxID_ANY, U8("Servicios Radio Drive - Prueba aislada de rclone"), wxDefaultPosition, wxSize(760, 460)) {
         auto* panel = new wxPanel(this);
         auto* top = new wxBoxSizer(wxVERTICAL);
         auto* label = new wxStaticText(panel, wxID_ANY, "&Unidades:");
@@ -498,7 +388,6 @@ public:
         btnDel_ = add("E&liminar", &MainFrame::OnDelete);
         btnRemount_ = add("&Reconectar", &MainFrame::OnRemount);
         add("Actuali&zar lista", &MainFrame::OnRefresh);
-        add("&Buscar actualizaciones", &MainFrame::OnUpdate);
         row->AddStretchSpacer();
         auto* close = new wxButton(panel, wxID_CLOSE, "&Cerrar");
         row->Add(close);
@@ -514,11 +403,7 @@ public:
         });
         Bind(wxEVT_CLOSE_WINDOW, [this](wxCloseEvent&) { Destroy(); });  // cerrar el panel no toca las unidades
         Centre();
-        wxAcceleratorEntry acc[1];
-        acc[0].Set(wxACCEL_CTRL | wxACCEL_ALT, (int)'U', idUpdate_);
-        SetAcceleratorTable(wxAcceleratorTable(1, acc));
-        Bind(wxEVT_MENU, [this](wxCommandEvent&) { CheckUpdates(true); }, idUpdate_);
-        CallAfter([this] { Reload(); list_->SetFocus(); CheckUpdates(false); });
+        CallAfter([this] { Reload(); list_->SetFocus(); });
     }
 
 private:
@@ -546,10 +431,10 @@ private:
             if (sel < 0) sel = 0;
             list_->SetItemState(sel, wxLIST_STATE_SELECTED | wxLIST_STATE_FOCUSED, wxLIST_STATE_SELECTED | wxLIST_STATE_FOCUSED);
         }
-        if (!resp.value("dokan", true)) {
-            wxMessageBox(U8("El controlador Dokan no está instalado o no responde. Las unidades no se podran montar hasta que se instale."), "Servicios Radio Drive", wxOK | wxICON_WARNING, this);
+        if (!resp.value("mountDependencies", true)) {
+            wxMessageBox(U8("Para montar una unidad, instala WinFsp y coloca rclone en Program Files\\rclone."), "Servicios Radio Drive", wxOK | wxICON_WARNING, this);
         }
-        SetStatusText(wxString::Format("%d unidades", (int)drives_.size()));
+        SetStatusText(U(std::to_string(drives_.size()) + " unidades"));
     }
 
     int selected() const {
@@ -627,35 +512,6 @@ private:
         }
     }
     void OnRefresh(wxCommandEvent&) { Reload(); }
-    void OnUpdate(wxCommandEvent&) { CheckUpdates(true); }
-
-    // manual = true: avisa también si no hay nada nuevo o si falla. manual = false: solo avisa si hay versión nueva.
-    void CheckUpdates(bool manual) {
-        if (checking_) return;
-        checking_ = true;
-        if (manual) SetStatusText(U8("Buscando actualizaciones..."));
-        std::thread([this, manual] {
-            UpdateInfo u = checkUpdate();
-            CallAfter([this, u, manual] {
-                checking_ = false;
-                if (manual) SetStatusText(wxEmptyString);
-                if (!u.ok) {
-                    if (manual) wxMessageBox(U8(u.error), U8("Actualización"), wxOK | wxICON_ERROR, this);
-                    return;
-                }
-                if (u.build <= SRD_BUILD || u.url.empty()) {
-                    if (manual) wxMessageBox(U8("Ya tienes la última versión."), U8("Actualización"), wxOK | wxICON_INFORMATION, this);
-                    return;
-                }
-                wxString m = wxString::Format(U8("Hay una versión nueva (compilación %d; tienes la %d). ¿Descargarla e instalarla ahora? Las unidades se desconectarán unos segundos mientras se reinicia el servicio."), u.build, (int)SRD_BUILD);
-                if (wxMessageBox(m, U8("Actualización"), wxYES_NO | wxICON_QUESTION, this) != wxYES) return;
-                if (downloadAndInstall(u, this)) Destroy();
-            });
-        }).detach();
-    }
-
-    bool checking_ = false;
-    const int idUpdate_ = wxWindow::NewControlId();
     wxListCtrl* list_;
     wxButton *btnEdit_, *btnDel_, *btnRemount_;
     json types_;

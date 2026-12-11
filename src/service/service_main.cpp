@@ -17,7 +17,7 @@
 #include "../core/config.h"
 #include "../core/ipc.h"
 #include "../core/provider.h"
-#include "dokan_fs.h"
+#include "rclone_mount.h"
 
 #ifndef SRD_VERSION
 #define SRD_VERSION "0.0.0"
@@ -99,6 +99,7 @@ json driveJson(const DriveConfig& d) {
 
 std::string validate(const DriveConfig& d, const std::string& selfId) {
     if (d.name.empty()) return "Falta el nombre de la unidad.";
+    if (!prototypeAcceptsDrive(d)) return "Esta compilación solo admite un WebDAV local de prueba sin credenciales.";
     bool typeOk = false;
     for (auto& t : supportedTypes()) typeOk |= t.first == d.type;
     if (!typeOk) return "Tipo de unidad no admitido.";
@@ -123,11 +124,10 @@ json handle(const json& req) {
         resp["drives"] = json::array();
         for (auto& d : g_drives) resp["drives"].push_back(driveJson(d));
         resp["usedLetters"] = usedLettersCsv();
-        std::string ver;
-        resp["dokan"] = dokanDriverPresent(ver);
+        resp["mountDependencies"] = mountBackendPresent();
         resp["version"] = SRD_VERSION;
         json types = json::array();
-        for (auto& t : supportedTypes()) types.push_back({{"id", t.first}, {"name", t.second}});
+        types.push_back({{"id", "webdav"}, {"name", "WebDAV local de prueba"}});
         resp["types"] = types;
         return resp;
     }
@@ -176,6 +176,7 @@ json handle(const json& req) {
             DriveConfig* ex = d.id.empty() ? nullptr : findDrive(d.id);
             if (ex && (!req["drive"].contains("password") || req["drive"].value("keepPassword", false))) d.password = ex->password;
         }
+        if (!prototypeAcceptsDrive(d)) return {{"ok", false}, {"error", "Esta compilación solo prueba WebDAV local sin credenciales."}};
         std::string perr;
         auto prov = makeProvider(d, perr);
         if (!prov) { resp["ok"] = false; resp["error"] = perr; return resp; }
@@ -203,47 +204,11 @@ json handle(const json& req) {
 }
 
 // Orden de compartir desde el menú del Explorador (cualquier usuario interactivo).
-json handleShare(const json& req) {
-    json resp;
-    std::string cmd = req.value("cmd", "");
-    std::string path = req.value("path", "");
-    if ((cmd != "sharelink" && cmd != "invite") || path.size() < 3 || path[1] != ':') {
-        resp["ok"] = false;
-        resp["error"] = "Petición no válida.";
-        return resp;
-    }
-    std::string letter(1, (char)toupper((unsigned char)path[0]));
-    DriveConfig cfg;
-    bool found = false;
-    {
-        std::lock_guard<std::mutex> g(g_mu);
-        for (auto& d : g_drives)
-            if (d.letter == letter) { cfg = d; found = true; }
-    }
-    if (!found) {
-        resp["ok"] = false;
-        resp["error"] = "Este elemento no está en una unidad de Servicios Radio Drive.";
-        return resp;
-    }
-    std::string rel = path.substr(2);
-    for (auto& c : rel) if (c == '\\') c = '/';
-    if (rel.empty() || rel[0] != '/') rel = "/" + rel;
-    std::string err;
-    auto prov = makeProvider(cfg, err);
-    if (!prov) { resp["ok"] = false; resp["error"] = err.empty() ? "No se pudo preparar la unidad." : err; return resp; }
-    std::string msg, url;
-    Err e;
-    if (cmd == "sharelink") e = prov->shareLink(rel, url, msg);
-    else {
-        std::string email = req.value("email", "");
-        if (email.find('@') == std::string::npos || email.find_first_of(" \r\n\t") != std::string::npos) { resp["ok"] = false; resp["error"] = "El correo no es válido."; return resp; }
-        e = prov->invite(rel, email, req.value("edit", false), msg);
-    }
-    resp["ok"] = e == Err::Ok;
-    if (e == Err::Ok) resp["url"] = url;
-    else resp["error"] = msg.empty() ? std::string(errText(e)) : msg;
-    return resp;
+json handleShare(const json&) {
+    return {{"ok", false}, {"error", "No se comparte material desde el montaje de prueba."}};
 }
+
+
 
 void serveClient(HANDLE pipe, json (*handler)(const json&)) {
     std::string in;
@@ -313,7 +278,7 @@ void watcherLoop() {
 
 void runService() {
     logLine(std::string("Servicio iniciado, versión ") + SRD_VERSION);
-    dokanGlobalInit();
+    mountBackendInit();
     {
         std::lock_guard<std::mutex> g(g_mu);
         std::string err;
@@ -339,7 +304,7 @@ void runService() {
         for (auto& kv : g_mounts) kv.second->stop();
         g_mounts.clear();
     }
-    dokanGlobalShutdown();
+    mountBackendShutdown();
     logLine("Servicio detenido");
 }
 

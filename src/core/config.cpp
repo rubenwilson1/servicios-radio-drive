@@ -94,7 +94,7 @@ bool unprotectSecret(const std::string& blob, std::string& plain) {
 std::string configDir() {
     wchar_t buf[MAX_PATH] = {0};
     if (FAILED(SHGetFolderPathW(nullptr, CSIDL_COMMON_APPDATA, nullptr, 0, buf))) wcscpy_s(buf, L"C:\\ProgramData");
-    std::wstring w = std::wstring(buf) + L"\\ServiciosRadioDrive";
+    std::wstring w = std::wstring(buf) + L"\\ServiciosRadioDriveRclonePrueba";
     CreateDirectoryW(w.c_str(), nullptr);
     int n = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), -1, nullptr, 0, nullptr, nullptr);
     std::string s(n > 0 ? n - 1 : 0, '\0');
