@@ -3,7 +3,7 @@ name: Compilar Windows x64
 on:
   workflow_dispatch:
   push:
-    branches: [main, desarrollo]
+    branches: [main, desarrollo, canal-beta]
 
 permissions:
   contents: write
@@ -90,6 +90,8 @@ jobs:
         shell: pwsh
         run: |
           $env:SRD_CONFIG_DIR = "$env:TEMP\srd-test-cfg"
+          & build\Release\srd_update_channel_test.exe
+          if ($LASTEXITCODE -ne 0) { exit 1 }
           & build\Release\srd_selftest.exe
           if ($LASTEXITCODE -ne 0) { exit 1 }
           & build\Release\srd_selftest.exe --server ftp 127.0.0.1:2121 testuser testpass
@@ -120,7 +122,7 @@ jobs:
           path: installer\installer-output\ServiciosRadioDrive-Setup.exe
 
       - name: Publicar prerelease
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'workflow_dispatch' && github.ref_name != 'canal-beta'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v0.1.${{ github.run_number }}-dev

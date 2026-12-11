@@ -6,6 +6,9 @@
 #include <wx/listctrl.h>
 #include <wx/spinctrl.h>
 #include <wx/progdlg.h>
+#include <wx/config.h>
+#include <fstream>
+#include <filesystem>
 
 #include <curl/curl.h>
 #include <thread>
@@ -20,6 +23,7 @@
 #include "../core/cloud.h"
 #include "../core/config.h"
 #include "../core/ipc.h"
+#include "../core/update_channel.h"
 
 #ifndef SRD_BUILD
 #define SRD_BUILD 0
@@ -69,14 +73,16 @@ static bool call(const json& req, json& resp, wxWindow* parent, bool allowStart 
 struct UpdateInfo {
     bool ok = false;
     int build = 0;
-    std::string url, error;
+    std::string url, error, digest;
+    bool beta = false;
     long long size = 0;
 };
 static size_t strCb(char* p, size_t s, size_t n, void* u) { ((std::string*)u)->append(p, s * n); return s * n; }
 static size_t fileCb(char* p, size_t s, size_t n, void* u) { return fwrite(p, s, n, (FILE*)u); }
 
-static UpdateInfo checkUpdate() {
+static UpdateInfo checkUpdate(bool beta) {
     UpdateInfo r;
+    r.beta = beta;
     CURL* h = curl_easy_init();
     if (!h) { r.error = "No se pudo iniciar la conexión."; return r; }
     std::string body;
@@ -107,19 +113,11 @@ static UpdateInfo checkUpdate() {
     curl_easy_cleanup(h);
     json j = json::parse(body, nullptr, false);
     if (!j.is_array()) { r.error = "Respuesta no válida del servidor de actualizaciones."; return r; }
-    for (auto& rel : j) {
-        int b = -1;
-        std::string tag = rel.value("tag_name", "");
-        if (sscanf(tag.c_str(), "v0.1.%d-dev", &b) != 1 || b < 0) continue;
-        if (!rel.contains("assets")) continue;
-        for (auto& a : rel["assets"]) {
-            if (a.value("name", "") == "ServiciosRadioDrive-Setup.exe" && b > r.build) {
-                r.build = b;
-                r.url = a.value("browser_download_url", "");
-                r.size = a.value("size", 0LL);
-            }
-        }
-    }
+    const auto chosen = srd::selectRelease(j, beta);
+    r.build = chosen.build;
+    r.url = chosen.url;
+    r.size = chosen.size;
+    r.digest = chosen.digest;
     r.ok = true;
     return r;
 }
@@ -132,14 +130,27 @@ static int progressCb(void* u, curl_off_t total, curl_off_t now, curl_off_t, cur
 
 // Descarga el instalador y lo lanza en modo silencioso. Devuelve true si el panel debe cerrarse.
 static bool downloadAndInstall(const UpdateInfo& u, wxWindow* parent) {
-    wchar_t tmp[MAX_PATH];
-    GetTempPathW(MAX_PATH, tmp);
-    std::wstring path = std::wstring(tmp) + L"ServiciosRadioDrive-Setup-" + std::to_wstring(u.build) + L".exe";
+    wchar_t tmp[MAX_PATH]{}, pathBuf[MAX_PATH]{};
+    DWORD len = GetTempPathW(MAX_PATH, tmp);
+    if (!len || len >= MAX_PATH || !GetTempFileNameW(tmp, L"SRD", 0, pathBuf) || u.size <= 0 || u.size > 96LL*1024*1024) {
+        if (pathBuf[0]) DeleteFileW(pathBuf);
+        wxMessageBox(U8("No se pudo preparar la descarga."), "Actualizador", wxOK | wxICON_ERROR, parent);
+        return false;
+    }
+    const std::wstring path = std::wstring(pathBuf) + L".exe";
+    if (!MoveFileW(pathBuf, path.c_str())) {
+        DeleteFileW(pathBuf);
+        wxMessageBox(U8("No se pudo preparar el instalador temporal."), "Actualizador", wxOK | wxICON_ERROR, parent);
+        return false;
+    }
     FILE* f = _wfopen(path.c_str(), L"wb");
-    if (!f) { wxMessageBox(U8("No se pudo crear el archivo temporal."), "Actualización", wxOK | wxICON_ERROR, parent); return false; }
+    if (!f) { _wremove(path.c_str()); wxMessageBox(U8("No se pudo crear el archivo temporal."), "Actualización", wxOK | wxICON_ERROR, parent); return false; }
     wxProgressDialog dlg(U8("Actualización"), U8("Descargando la actualización: 0 %"), 100, parent, wxPD_APP_MODAL | wxPD_CAN_ABORT | wxPD_AUTO_HIDE);
     CURL* h = curl_easy_init();
+    if (!h) { fclose(f); _wremove(path.c_str()); return false; }
     curl_easy_setopt(h, CURLOPT_URL, u.url.c_str());
+    curl_easy_setopt(h, CURLOPT_REDIR_PROTOCOLS_STR, "https");
+    curl_easy_setopt(h, CURLOPT_MAXFILESIZE_LARGE, (curl_off_t)u.size);
     curl_easy_setopt(h, CURLOPT_USERAGENT, "ServiciosRadioDrive");
     curl_easy_setopt(h, CURLOPT_FOLLOWLOCATION, 1L);
     curl_easy_setopt(h, CURLOPT_SSL_OPTIONS, (long)(CURLSSLOPT_REVOKE_BEST_EFFORT | CURLSSLOPT_NATIVE_CA));
@@ -163,9 +174,25 @@ static bool downloadAndInstall(const UpdateInfo& u, wxWindow* parent) {
         wxMessageBox(U8("La descarga no se completó. No se ha cambiado nada."), "Actualización", wxOK | wxICON_ERROR, parent);
         return false;
     }
+    std::string raw;
+    {
+        std::ifstream downloaded{std::filesystem::path(path), std::ios::binary};
+        if (downloaded) raw.assign(std::istreambuf_iterator<char>(downloaded), {});
+    }
+    std::string digest;
+    constexpr char hex[] = "0123456789abcdef";
+    if (raw.size() == static_cast<size_t>(u.size)) {
+        for (unsigned char c : srd::sha256Raw(raw)) { digest += hex[c >> 4]; digest += hex[c & 15]; }
+    }
+    if (digest != u.digest) {
+        _wremove(path.c_str());
+        wxMessageBox(U8("La suma de comprobación SHA-256 no coincide. No se instaló nada."), "Actualizador", wxOK | wxICON_ERROR, parent);
+        return false;
+    }
     dlg.Hide();
-    HINSTANCE r = ShellExecuteW(nullptr, L"open", path.c_str(), L"/SILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS", nullptr, SW_SHOWNORMAL);
+    HINSTANCE r = ShellExecuteW(nullptr, L"open", path.c_str(), u.beta ? nullptr : L"/SILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS", nullptr, SW_SHOWNORMAL);
     if ((INT_PTR)r <= 32) {
+        _wremove(path.c_str());
         wxMessageBox(U8("No se pudo iniciar el instalador."), "Actualización", wxOK | wxICON_ERROR, parent);
         return false;
     }
@@ -504,6 +531,23 @@ public:
         row->Add(close);
         close->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { Close(); });
         top->Add(row, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 10);
+        wxConfig prefs("ServiciosRadioDrive");
+        prefs.Read("Updates/WinFspBeta", &betaEnabled_, false);
+        beta_ = new wxCheckBox(panel, wxID_ANY, U8("Activar el canal &beta de WinFsp (solo pruebas)"));
+        beta_->SetValue(betaEnabled_);
+        top->Add(beta_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 10);
+        beta_->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent&) {
+            wxConfig prefs("ServiciosRadioDrive");
+            const bool requested = beta_->GetValue();
+            if (!prefs.Write("Updates/WinFspBeta", requested) || !prefs.Flush()) {
+                beta_->SetValue(betaEnabled_);
+                wxMessageBox(U8("No se pudo guardar la opción del canal beta."), "Actualizador", wxOK | wxICON_ERROR, this);
+                return;
+            }
+            betaEnabled_ = requested;
+            if (requested) wxMessageBox(U8("Canal beta activado. Usa Buscar actualizaciones para probar WinFsp. No uses archivos ni nubes reales."), "Canal beta", wxOK | wxICON_INFORMATION, this);
+            else wxMessageBox(U8("Canal beta desactivado. Tu versión normal sigue disponible. Para quitar la prueba usa Aplicaciones instaladas en Windows."), "Canal beta", wxOK | wxICON_INFORMATION, this);
+        });
         panel->SetSizer(top);
 
         list_->Bind(wxEVT_LIST_ITEM_ACTIVATED, [this](wxListEvent&) { DoEdit(); });
@@ -512,7 +556,7 @@ public:
             else if (e.GetKeyCode() == WXK_F5) Reload();
             else e.Skip();
         });
-        Bind(wxEVT_CLOSE_WINDOW, [this](wxCloseEvent&) { Destroy(); });  // cerrar el panel no toca las unidades
+        Bind(wxEVT_CLOSE_WINDOW, [this](wxCloseEvent& e) { if (checking_ && e.CanVeto()) { e.Veto(); return; } Destroy(); });
         Centre();
         wxAcceleratorEntry acc[1];
         acc[0].Set(wxACCEL_CTRL | wxACCEL_ALT, (int)'U', idUpdate_);
@@ -634,8 +678,9 @@ private:
         if (checking_) return;
         checking_ = true;
         if (manual) SetStatusText(U8("Buscando actualizaciones..."));
-        std::thread([this, manual] {
-            UpdateInfo u = checkUpdate();
+        const bool beta = manual && betaEnabled_;
+        std::thread([this, manual, beta] {
+            UpdateInfo u = checkUpdate(beta);
             CallAfter([this, u, manual] {
                 checking_ = false;
                 if (manual) SetStatusText(wxEmptyString);
@@ -643,8 +688,14 @@ private:
                     if (manual) wxMessageBox(U8(u.error), U8("Actualización"), wxOK | wxICON_ERROR, this);
                     return;
                 }
-                if (u.build <= SRD_BUILD || u.url.empty()) {
-                    if (manual) wxMessageBox(U8("Ya tienes la última versión."), U8("Actualización"), wxOK | wxICON_INFORMATION, this);
+                if (u.beta && !betaEnabled_) return;
+                if ((!u.beta && u.build <= SRD_BUILD) || u.url.empty()) {
+                    if (manual) wxMessageBox(u.beta ? U8("Aún no hay un instalador disponible en el canal beta.") : U8("Ya tienes la última versión."), U8("Actualización"), wxOK | wxICON_INFORMATION, this);
+                    return;
+                }
+                if (u.beta) {
+                    if (wxMessageBox(U8("Hay un instalador beta de WinFsp y rclone. Se instala aparte de tu versión normal. Solo sirve con archivos ficticios. ¿Descargarlo y abrirlo?"), "Canal beta", wxYES_NO | wxNO_DEFAULT | wxICON_WARNING, this) == wxYES)
+                        downloadAndInstall(u, this);
                     return;
                 }
                 wxString m = wxString::Format(U8("Hay una versión nueva (compilación %d; tienes la %d). ¿Descargarla e instalarla ahora? Las unidades se desconectarán unos segundos mientras se reinicia el servicio."), u.build, (int)SRD_BUILD);
@@ -655,6 +706,8 @@ private:
     }
 
     bool checking_ = false;
+    bool betaEnabled_ = false;
+    wxCheckBox* beta_ = nullptr;
     const int idUpdate_ = wxWindow::NewControlId();
     wxListCtrl* list_;
     wxButton *btnEdit_, *btnDel_, *btnRemount_;

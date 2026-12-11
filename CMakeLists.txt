@@ -51,3 +51,6 @@ target_link_libraries(ServiciosRadioDriveShare PRIVATE srd_core wx::core wx::bas
 add_executable(srd_selftest tests/selftest.cpp src/core/vfs.cpp src/core/parse.cpp src/core/config.cpp src/core/provider_curl.cpp src/core/cloud.cpp)
 target_include_directories(srd_selftest PRIVATE src third_party)
 target_link_libraries(srd_selftest PRIVATE CURL::libcurl crypt32)
+
+add_executable(srd_update_channel_test tests/update_channel_test.cpp)
+target_include_directories(srd_update_channel_test PRIVATE src third_party)
